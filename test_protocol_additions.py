@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 import dnstt_manager
 import dnstt_mux
+import services_manager
+import udp_custom_manager
 import wireguard_manager
 
 
@@ -16,6 +18,40 @@ def dns_query(name):
 
 
 class WireGuardTests(unittest.TestCase):
+    def test_server_setup_completes_with_automatic_provisioning(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def mapped_path(value):
+                if str(value) == "/etc/wireguard":
+                    return root
+                if str(value) == "/etc/sysctl.d/99-kennet-wireguard.conf":
+                    return root / "wireguard-sysctl.conf"
+                return Path(value)
+
+            def run(args, **_kwargs):
+                commands.append(args)
+                if args[:4] == ["ip", "-o", "route", "get"]:
+                    return "1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.10"
+                if args == ["wg", "genkey"]:
+                    return "private-key"
+                if args == ["wg", "pubkey"]:
+                    return "public-key"
+                return ""
+
+            with patch.object(wireguard_manager.os, "geteuid", return_value=0, create=True), \
+                 patch.object(wireguard_manager, "Path", side_effect=mapped_path), \
+                 patch.object(wireguard_manager, "_run", side_effect=run), \
+                 patch.object(wireguard_manager, "_atomic_text"), \
+                 patch.object(services_manager, "automatic_provisioning", return_value=True), \
+                 patch.object(services_manager, "confirm_action", return_value=True), \
+                 patch.object(services_manager, "open_ports") as open_ports:
+                wireguard_manager.setup_server()
+
+        self.assertIn(["systemctl", "enable", "--now", "wg-quick@wg0.service"], commands)
+        open_ports.assert_called_once_with([("udp", 51820)])
+
     def test_allocates_unused_address_from_interface_subnet(self):
         address = wireguard_manager.allocate_client_ip("10.44.0.1/24", ["10.44.0.2/32", "10.44.0.3/32"])
         self.assertEqual(address, "10.44.0.4/32")
@@ -86,6 +122,69 @@ class DnsttTests(unittest.TestCase):
                 saved = dnstt_manager.account_details("alice")
         self.assertFalse(saved["trial"])
         self.assertTrue(saved["expires_at"])
+
+
+class UdpCustomInstallTests(unittest.TestCase):
+    def _install_with_download(self, *, download_status=0, existing=b"old-binary"):
+        temporary = tempfile.TemporaryDirectory()
+        root = Path(temporary.name)
+        binary = root / "udp-custom"
+        binary.write_bytes(existing)
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            if args[0] == "curl":
+                if download_status == 0:
+                    Path(args[-1]).write_bytes(b"new-binary")
+                return type("Result", (), {
+                    "returncode": download_status,
+                    "stderr": "download failed" if download_status else "",
+                })()
+            return type("Result", (), {"returncode": 0, "stderr": ""})()
+
+        return temporary, root, binary, calls, fake_run
+
+    def test_install_atomically_replaces_live_binary_and_restarts_service(self):
+        temporary, root, binary, calls, fake_run = self._install_with_download()
+        run_actions = []
+
+        with temporary, \
+             patch.object(udp_custom_manager, "ROOT", root), \
+             patch.object(udp_custom_manager, "BIN", binary), \
+             patch.object(udp_custom_manager, "CONFIG", root / "config.json"), \
+             patch.object(udp_custom_manager, "UNIT", root / "kennet-udp-custom.service"), \
+             patch.object(udp_custom_manager, "STATE", root / "udp-custom.json"), \
+             patch.object(udp_custom_manager.os, "geteuid", return_value=0, create=True), \
+             patch.object(udp_custom_manager.platform, "machine", return_value="x86_64"), \
+             patch.object(udp_custom_manager.shutil, "which", return_value="/usr/bin/curl"), \
+             patch.object(udp_custom_manager.services_manager, "confirm_action", return_value=True), \
+             patch.object(udp_custom_manager.subprocess, "run", side_effect=fake_run), \
+             patch.object(udp_custom_manager, "exclusions", return_value=[53, 2200, 51820]), \
+             patch.object(udp_custom_manager, "_run", side_effect=lambda args: run_actions.append(args) or ""), \
+             patch("builtins.print"):
+            udp_custom_manager.install()
+            self.assertEqual(binary.read_bytes(), b"new-binary")
+            curl_call = next(call for call in calls if call[0] == "curl")
+            self.assertNotEqual(curl_call[-1], str(binary))
+            self.assertIn(["systemctl", "restart", "kennet-udp-custom.service"], run_actions)
+            self.assertEqual([path.name for path in root.iterdir() if path.name.startswith(".udp-custom.")], [])
+
+    def test_failed_download_preserves_existing_binary(self):
+        temporary, root, binary, _calls, fake_run = self._install_with_download(download_status=22)
+
+        with temporary:
+            with patch.object(udp_custom_manager, "ROOT", root), \
+                 patch.object(udp_custom_manager, "BIN", binary), \
+                 patch.object(udp_custom_manager.os, "geteuid", return_value=0, create=True), \
+                 patch.object(udp_custom_manager.platform, "machine", return_value="x86_64"), \
+                 patch.object(udp_custom_manager.shutil, "which", return_value="/usr/bin/curl"), \
+                 patch.object(udp_custom_manager.services_manager, "confirm_action", return_value=True), \
+                 patch.object(udp_custom_manager.subprocess, "run", side_effect=fake_run):
+                with self.assertRaisesRegex(RuntimeError, "download failed"):
+                    udp_custom_manager.install()
+            self.assertEqual(binary.read_bytes(), b"old-binary")
+            self.assertEqual([path.name for path in root.iterdir()], [binary.name])
 
 
 class _EchoDns(asyncio.DatagramProtocol):

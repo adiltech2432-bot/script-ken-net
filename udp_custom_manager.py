@@ -8,6 +8,7 @@ import os
 import platform
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import services_manager
@@ -82,17 +83,37 @@ def install() -> None:
     if not services_manager.confirm_action("Install the upstream ePro UDP-Custom binary and reserve UDP ports 53, 2200, and WireGuard's port? Type YES: "):
         return
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o750)
-    downloaded = subprocess.run(["curl", "-fL", "--retry", "3", UPSTREAM, "-o", str(BIN)], capture_output=True, text=True, check=False)
-    if downloaded.returncode:
-        raise RuntimeError(downloaded.stderr.strip() or "Could not download UDP-Custom binary")
-    os.chmod(BIN, 0o755)
+    was_active = subprocess.run(["systemctl", "is-active", "--quiet", "kennet-udp-custom.service"],
+                                capture_output=True, check=False).returncode == 0
+    fd, temporary_binary = tempfile.mkstemp(prefix=".udp-custom.", dir=str(ROOT))
+    os.close(fd)
+    try:
+        downloaded = subprocess.run(
+            ["curl", "--fail", "--location", "--silent", "--show-error", "--retry", "3",
+             UPSTREAM, "--output", temporary_binary],
+            capture_output=True, text=True, check=False,
+        )
+        if downloaded.returncode:
+            raise RuntimeError(downloaded.stderr.strip() or "Could not download UDP-Custom binary")
+        if not Path(temporary_binary).is_file() or Path(temporary_binary).stat().st_size == 0:
+            raise RuntimeError("The downloaded UDP-Custom binary is empty")
+        os.chmod(temporary_binary, 0o755)
+        # Replace the executable atomically. Writing directly to a running ELF
+        # returns ETXTBSY; rename preserves the old inode until systemd restarts it.
+        os.replace(temporary_binary, BIN)
+    finally:
+        Path(temporary_binary).unlink(missing_ok=True)
     _atomic(CONFIG, json.dumps({"listen": ":2100", "stream_buffer": 33554432,
         "receive_buffer": 83886080, "auth": {"mode": "passwords"}}, indent=2) + "\n")
     ports = exclusions()
     _atomic(UNIT, _unit_text(ports), 0o644)
     _atomic(STATE, json.dumps({"exclusions": ports, "upstream": UPSTREAM}, indent=2) + "\n")
     _run(["systemctl", "daemon-reload"])
-    _run(["systemctl", "enable", "--now", "kennet-udp-custom.service"])
+    if was_active:
+        _run(["systemctl", "enable", "kennet-udp-custom.service"])
+        _run(["systemctl", "restart", "kennet-udp-custom.service"])
+    else:
+        _run(["systemctl", "enable", "--now", "kennet-udp-custom.service"])
     print("UDP-Custom redirects UDP destination ports through its tunnel listener, except: " + ", ".join(map(str, ports)))
     print("Allow UDP/1-65535 in the VPS provider firewall if you need the full advertised range.")
 

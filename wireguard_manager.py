@@ -13,6 +13,8 @@ import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import services_manager
+
 NAME_RE = re.compile(r"^[A-Za-z0-9_]{3,32}$")
 ENDPOINT_RE = re.compile(r"^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+):[0-9]{1,5}$")
 ROOT = Path("/etc/kennet-panel/wireguard")
@@ -199,11 +201,7 @@ def setup_server(interface: str = "wg0") -> None:
         raise
     print(f"Interface {interface} is configured. Server public key: {public_key}")
     print(f"Open UDP/{port} in your VPS provider control panel before testing an external client.")
-    try:
-        import services_manager
-        services_manager.open_ports([("udp", port)])
-    except ImportError:
-        pass
+    services_manager.open_ports([("udp", port)])
     try:
         import udp_custom_manager
         if udp_custom_manager.UNIT.is_file():
