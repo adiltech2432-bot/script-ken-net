@@ -211,15 +211,9 @@ def _verify_host_startup_units() -> tuple[bool, str]:
                                 capture_output=True, check=False, timeout=5)
         if active.returncode != 0:
             failed.append(unit)
-        if unit == "systemd-networkd.service":
-            wait = subprocess.run(
-                ["systemctl", "is-active", "--quiet", "systemd-networkd-wait-online.service"],
-                capture_output=True, check=False, timeout=5)
-            if wait.returncode != 0:
-                failed.append("systemd-networkd-wait-online.service")
     if failed:
         return False, "Failed startup units: " + ", ".join(failed)
-    return True, "Enabled network startup units are healthy."
+    return True, "Enabled network service is active; wait-online is a transient boot check."
 
 
 def _public_ipv4() -> str | None:

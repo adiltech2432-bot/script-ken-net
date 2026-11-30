@@ -31,11 +31,10 @@ class BootstrapManagerTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn("Enabled network", detail)
 
-    def test_host_startup_fails_when_enabled_networkd_wait_is_unhealthy(self):
+    def test_host_startup_fails_when_enabled_networkd_is_inactive(self):
         responses = {
             ("is-enabled", "systemd-networkd.service"): (0, "enabled\n"),
-            ("is-active", "--quiet", "systemd-networkd.service"): (0, ""),
-            ("is-active", "--quiet", "systemd-networkd-wait-online.service"): (3, ""),
+            ("is-active", "--quiet", "systemd-networkd.service"): (3, ""),
         }
 
         def run(command, **_kwargs):
@@ -47,7 +46,23 @@ class BootstrapManagerTests(unittest.TestCase):
             ok, detail = bootstrap_manager._verify_host_startup_units()
 
         self.assertFalse(ok)
-        self.assertIn("systemd-networkd-wait-online.service", detail)
+        self.assertIn("systemd-networkd.service", detail)
+
+    def test_completed_oneshot_wait_online_does_not_block_reboot_prompt(self):
+        calls = []
+
+        def run(command, **_kwargs):
+            calls.append(command)
+            if command[1:3] == ["is-enabled", "systemd-networkd.service"]:
+                return SimpleNamespace(returncode=0, stdout="enabled\n")
+            return SimpleNamespace(returncode=0, stdout="")
+
+        with patch.object(bootstrap_manager.subprocess, "run", side_effect=run):
+            ok, detail = bootstrap_manager._verify_host_startup_units()
+
+        self.assertTrue(ok)
+        self.assertIn("transient boot check", detail)
+        self.assertFalse(any("systemd-networkd-wait-online.service" in call for call in calls))
 
     def test_primary_domain_prompt_uses_blue_card_and_clear_dns_guidance(self):
         output = io.StringIO()
