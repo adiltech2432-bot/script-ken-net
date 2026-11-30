@@ -34,7 +34,7 @@ fi
 if [[ -z "${BUILD_ID}" ]]; then
   BUILD_ID="local-$(date -u +%Y%m%dT%H%M%SZ)"
 fi
-REQUIRED=(VERSION panel.py dashboard_tui.py services_manager.py service_catalog.py terminal_ui.py settings_manager.py dropbear_manager.py wireguard_manager.py dnstt_manager.py dnstt_mux.py udp_custom_manager.py gateway_manager.py websocket_tunnel.py openvpn_manager.py ssh_ip_limit.py bootstrap_manager.py test_panel.py test_dashboard_tui.py test_protocol_additions.py test_services_manager.py test_service_catalog.py test_gateway_manager.py test_openvpn_manager.py test_settings_manager.py test_ssh_ip_limit.py test_bootstrap_manager.py)
+REQUIRED=(VERSION panel.py dashboard_tui.py services_manager.py service_catalog.py terminal_ui.py settings_manager.py dropbear_manager.py wireguard_manager.py dnstt_manager.py dnstt_mux.py udp_custom_manager.py gateway_manager.py websocket_tunnel.py openvpn_manager.py ssh_ip_limit.py host_readiness.py bootstrap_manager.py test_panel.py test_dashboard_tui.py test_protocol_additions.py test_services_manager.py test_service_catalog.py test_gateway_manager.py test_openvpn_manager.py test_settings_manager.py test_ssh_ip_limit.py test_bootstrap_manager.py test_host_readiness.py)
 
 for file in "${REQUIRED[@]}"; do
   if [[ ! -f "${SOURCE_DIR}/${file}" ]]; then
@@ -47,7 +47,7 @@ done
 python3 -m py_compile "${SOURCE_DIR}/panel.py" "${SOURCE_DIR}/dashboard_tui.py" "${SOURCE_DIR}/services_manager.py" "${SOURCE_DIR}/service_catalog.py" "${SOURCE_DIR}/terminal_ui.py" "${SOURCE_DIR}/settings_manager.py" "${SOURCE_DIR}/dropbear_manager.py" "${SOURCE_DIR}/wireguard_manager.py" \
   "${SOURCE_DIR}/dnstt_manager.py" "${SOURCE_DIR}/dnstt_mux.py" "${SOURCE_DIR}/udp_custom_manager.py" \
   "${SOURCE_DIR}/gateway_manager.py" "${SOURCE_DIR}/websocket_tunnel.py" "${SOURCE_DIR}/openvpn_manager.py" "${SOURCE_DIR}/ssh_ip_limit.py"
-python3 -m py_compile "${SOURCE_DIR}/bootstrap_manager.py"
+python3 -m py_compile "${SOURCE_DIR}/host_readiness.py" "${SOURCE_DIR}/bootstrap_manager.py"
 
 install -d -o root -g root -m 0755 "${DEST_DIR}"
 if [[ -f "${DEST_DIR}/panel.py" ]] && ! cmp -s "${SOURCE_DIR}/panel.py" "${DEST_DIR}/panel.py"; then
@@ -146,6 +146,7 @@ install -o root -g root -m 0644 "${SOURCE_DIR}/test_openvpn_manager.py" "${DEST_
 install -o root -g root -m 0644 "${SOURCE_DIR}/test_settings_manager.py" "${DEST_DIR}/test_settings_manager.py"
 install -o root -g root -m 0644 "${SOURCE_DIR}/test_ssh_ip_limit.py" "${DEST_DIR}/test_ssh_ip_limit.py"
 install -o root -g root -m 0644 "${SOURCE_DIR}/test_bootstrap_manager.py" "${DEST_DIR}/test_bootstrap_manager.py"
+install -o root -g root -m 0644 "${SOURCE_DIR}/test_host_readiness.py" "${DEST_DIR}/test_host_readiness.py"
 
 cat > /usr/local/bin/kennet-panel <<'EOF'
 #!/bin/sh

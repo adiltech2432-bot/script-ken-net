@@ -49,9 +49,14 @@ def provision_all(*, ask: Callable[[str], str] = input) -> bool:
     default_domain = os.environ.get("KENNET_DEFAULT_DOMAIN", "").strip().lower().rstrip(".")
     domain = _prompt_primary_domain(ask, default_domain).strip().lower().rstrip(".") or default_domain
     import services_manager
+    import host_readiness
 
     if not services_manager.DOMAIN_RE.fullmatch(domain.lower().rstrip(".")):
         raise ValueError("A valid primary domain is required for the all-protocol setup")
+
+    print("\n=== Host startup readiness ===")
+    for message in host_readiness.prepare_host_readiness():
+        print(message)
 
     public_ip = _public_ipv4()
     if public_ip:
@@ -105,6 +110,12 @@ def provision_all(*, ask: Callable[[str], str] = input) -> bool:
             os.environ.pop("KENNET_AUTO_PROVISION", None)
         else:
             os.environ["KENNET_AUTO_PROVISION"] = previous_auto
+
+    try:
+        startup_ok, startup_detail = _verify_host_startup_units()
+    except (OSError, subprocess.SubprocessError) as exc:
+        startup_ok, startup_detail = False, str(exc)
+    results.append(("Host startup readiness", "OK" if startup_ok else f"FAILED: {startup_detail}"))
 
     print("\n=== Provisioning summary ===")
     for name, status in results:
@@ -166,6 +177,30 @@ def _active(unit: str) -> bool:
     result = subprocess.run(["systemctl", "is-active", "--quiet", unit],
                             capture_output=True, check=False, timeout=5)
     return result.returncode == 0
+
+
+def _verify_host_startup_units() -> tuple[bool, str]:
+    """Do not call first-boot provisioning complete with failed enabled host units."""
+    failed: list[str] = []
+    for unit in ("cloud-init.service", "systemd-networkd.service"):
+        state = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True,
+                               text=True, check=False, timeout=5)
+        if state.returncode != 0 or state.stdout.strip() not in {
+                "enabled", "enabled-runtime", "linked", "linked-runtime"}:
+            continue
+        active = subprocess.run(["systemctl", "is-active", "--quiet", unit],
+                                capture_output=True, check=False, timeout=5)
+        if active.returncode != 0:
+            failed.append(unit)
+        if unit == "systemd-networkd.service":
+            wait = subprocess.run(
+                ["systemctl", "is-active", "--quiet", "systemd-networkd-wait-online.service"],
+                capture_output=True, check=False, timeout=5)
+            if wait.returncode != 0:
+                failed.append("systemd-networkd-wait-online.service")
+    if failed:
+        return False, "Failed startup units: " + ", ".join(failed)
+    return True, "Enabled cloud-init and network startup units are healthy."
 
 
 def _public_ipv4() -> str | None:

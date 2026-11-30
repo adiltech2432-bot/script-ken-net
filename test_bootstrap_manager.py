@@ -15,6 +15,43 @@ import bootstrap_manager
 
 
 class BootstrapManagerTests(unittest.TestCase):
+    def test_host_startup_checks_only_enabled_units(self):
+        responses = {
+            ("is-enabled", "cloud-init.service"): (0, "enabled\n"),
+            ("is-active", "--quiet", "cloud-init.service"): (0, ""),
+            ("is-enabled", "systemd-networkd.service"): (1, "disabled\n"),
+        }
+
+        def run(command, **_kwargs):
+            key = tuple(command[1:])
+            code, output = responses[key]
+            return SimpleNamespace(returncode=code, stdout=output)
+
+        with patch.object(bootstrap_manager.subprocess, "run", side_effect=run):
+            ok, detail = bootstrap_manager._verify_host_startup_units()
+
+        self.assertTrue(ok)
+        self.assertIn("Enabled cloud-init", detail)
+
+    def test_host_startup_fails_when_enabled_networkd_wait_is_unhealthy(self):
+        responses = {
+            ("is-enabled", "cloud-init.service"): (1, "disabled\n"),
+            ("is-enabled", "systemd-networkd.service"): (0, "enabled\n"),
+            ("is-active", "--quiet", "systemd-networkd.service"): (0, ""),
+            ("is-active", "--quiet", "systemd-networkd-wait-online.service"): (3, ""),
+        }
+
+        def run(command, **_kwargs):
+            key = tuple(command[1:])
+            code, output = responses[key]
+            return SimpleNamespace(returncode=code, stdout=output)
+
+        with patch.object(bootstrap_manager.subprocess, "run", side_effect=run):
+            ok, detail = bootstrap_manager._verify_host_startup_units()
+
+        self.assertFalse(ok)
+        self.assertIn("systemd-networkd-wait-online.service", detail)
+
     def test_primary_domain_prompt_uses_blue_card_and_clear_dns_guidance(self):
         output = io.StringIO()
         prompt_values: list[str] = []
@@ -62,6 +99,8 @@ class BootstrapManagerTests(unittest.TestCase):
              patch.object(bootstrap_manager.os, "isatty", return_value=True), \
              patch.object(bootstrap_manager, "supported_host", return_value=(True, "test host")), \
              patch.object(bootstrap_manager, "_verify_step", return_value=True), \
+             patch.object(bootstrap_manager, "_verify_host_startup_units", return_value=(True, "ready")), \
+             patch("host_readiness.prepare_host_readiness", return_value=[]), \
              patch.object(bootstrap_manager, "_public_ipv4", return_value=None), \
              patch.object(bootstrap_manager.subprocess, "run",
                           return_value=SimpleNamespace(stdout="192.0.2.2 STREAM\n")), \
@@ -126,6 +165,8 @@ class BootstrapManagerTests(unittest.TestCase):
              patch.object(bootstrap_manager.os, "isatty", return_value=True), \
              patch.object(bootstrap_manager, "supported_host", return_value=(True, "test host")), \
              patch.object(bootstrap_manager, "_public_ipv4", return_value=None), \
+             patch.object(bootstrap_manager, "_verify_host_startup_units", return_value=(True, "ready")), \
+             patch("host_readiness.prepare_host_readiness", return_value=[]), \
              patch.object(bootstrap_manager.subprocess, "run",
                           return_value=SimpleNamespace(stdout="192.0.2.2 STREAM\n")), \
              patch.object(bootstrap_manager, "_verify_step", return_value=True), \
