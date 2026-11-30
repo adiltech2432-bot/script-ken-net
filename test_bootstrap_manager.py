@@ -9,7 +9,7 @@ import unittest
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 
 import bootstrap_manager
 
@@ -160,28 +160,29 @@ class BootstrapManagerTests(unittest.TestCase):
             ask_calls.append(prompt)
             return "vpn.example.net"
 
-        with patch.dict(os.environ, {}, clear=True), \
-             patch.object(bootstrap_manager.os, "geteuid", return_value=0, create=True), \
-             patch.object(bootstrap_manager.os, "isatty", return_value=True), \
-             patch.object(bootstrap_manager, "supported_host", return_value=(True, "test host")), \
-             patch.object(bootstrap_manager, "_public_ipv4", return_value=None), \
-             patch.object(bootstrap_manager, "_verify_host_startup_units", return_value=(True, "ready")), \
-             patch("host_readiness.prepare_host_readiness", return_value=[]), \
-             patch.object(bootstrap_manager.subprocess, "run",
-                          return_value=SimpleNamespace(stdout="192.0.2.2 STREAM\n")), \
-             patch.object(bootstrap_manager, "_verify_step", return_value=True), \
-             patch.object(services_manager, "set_domain", side_effect=auto_step("domain")), \
-             patch.object(services_manager, "install_ssh", side_effect=auto_step("ssh")), \
-             patch.object(services_manager, "install_ssh_ip_limit", side_effect=auto_step("ssh-ip")), \
-             patch.object(services_manager, "install_expiry_timer", side_effect=auto_step("expiry")), \
-             patch.object(services_manager, "xray_install", side_effect=auto_step("xray")), \
-             patch.object(bootstrap_manager, "_install_dropbear", side_effect=auto_step("dropbear")), \
-             patch.object(bootstrap_manager, "_install_openvpn", side_effect=auto_step("openvpn")), \
-             patch.object(bootstrap_manager, "_install_udp_custom", side_effect=auto_step("udp")), \
-             patch.object(bootstrap_manager, "_install_wireguard", side_effect=auto_step("wireguard")), \
-             patch.object(bootstrap_manager, "_install_dnstt", side_effect=lambda domain: (auto_step("dnstt")(), self.assertEqual(domain, "vpn.example.net"))), \
-             patch("builtins.input", side_effect=AssertionError("per-service prompt was not expected")), \
-             patch("builtins.print"):
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, {}, clear=True))
+            stack.enter_context(patch.object(bootstrap_manager.os, "geteuid", return_value=0, create=True))
+            stack.enter_context(patch.object(bootstrap_manager.os, "isatty", return_value=True))
+            stack.enter_context(patch.object(bootstrap_manager, "supported_host", return_value=(True, "test host")))
+            stack.enter_context(patch.object(bootstrap_manager, "_public_ipv4", return_value=None))
+            stack.enter_context(patch.object(bootstrap_manager, "_verify_host_startup_units", return_value=(True, "ready")))
+            stack.enter_context(patch("host_readiness.prepare_host_readiness", return_value=[]))
+            stack.enter_context(patch.object(bootstrap_manager.subprocess, "run",
+                                             return_value=SimpleNamespace(stdout="192.0.2.2 STREAM\n")))
+            stack.enter_context(patch.object(bootstrap_manager, "_verify_step", return_value=True))
+            stack.enter_context(patch.object(services_manager, "set_domain", side_effect=auto_step("domain")))
+            stack.enter_context(patch.object(services_manager, "install_ssh", side_effect=auto_step("ssh")))
+            stack.enter_context(patch.object(services_manager, "install_ssh_ip_limit", side_effect=auto_step("ssh-ip")))
+            stack.enter_context(patch.object(services_manager, "install_expiry_timer", side_effect=auto_step("expiry")))
+            stack.enter_context(patch.object(services_manager, "xray_install", side_effect=auto_step("xray")))
+            stack.enter_context(patch.object(bootstrap_manager, "_install_dropbear", side_effect=auto_step("dropbear")))
+            stack.enter_context(patch.object(bootstrap_manager, "_install_openvpn", side_effect=auto_step("openvpn")))
+            stack.enter_context(patch.object(bootstrap_manager, "_install_udp_custom", side_effect=auto_step("udp")))
+            stack.enter_context(patch.object(bootstrap_manager, "_install_wireguard", side_effect=auto_step("wireguard")))
+            stack.enter_context(patch.object(bootstrap_manager, "_install_dnstt", side_effect=lambda domain: (auto_step("dnstt")(), self.assertEqual(domain, "vpn.example.net"))))
+            stack.enter_context(patch("builtins.input", side_effect=AssertionError("per-service prompt was not expected")))
+            stack.enter_context(patch("builtins.print"))
             self.assertTrue(bootstrap_manager.provision_all(ask=ask))
 
         self.assertEqual(len(ask_calls), 1)
