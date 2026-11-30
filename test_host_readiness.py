@@ -34,7 +34,7 @@ class HostReadinessTests(unittest.TestCase):
             sleep=lambda seconds: ticks.__setitem__(0, ticks[0] + seconds), progress=lambda _message: None)
 
         self.assertEqual(len([call for call in commands if call[0] == "ps"]), 3)
-        self.assertTrue(any("first-boot tasks finished" in message for message in messages))
+        self.assertTrue(any("cloud-init: status is error" in message for message in messages))
         self.assertTrue(any("no competing package task" in message for message in messages))
 
     def test_first_boot_wait_fails_cleanly_if_apt_never_releases(self):

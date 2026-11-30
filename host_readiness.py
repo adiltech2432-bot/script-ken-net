@@ -266,20 +266,39 @@ def wait_for_first_boot_tasks(
 ) -> list[str]:
     """Wait for cloud-init and unattended package jobs before panel provisioning."""
     messages: list[str] = []
+    deadline = clock() + timeout
+    last_report = -15.0
+    cloud_state = "unknown"
     try:
-        cloud = runner(["cloud-init", "status", "--wait"], capture_output=True,
-                       text=True, check=False, timeout=timeout)
+        cloud_probe = runner(["cloud-init", "status"], capture_output=True, text=True,
+                             check=False, timeout=10)
     except FileNotFoundError:
         messages.append("cloud-init: command not installed; continuing.")
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError("cloud-init is still running; rerun setup after first boot finishes") from exc
-    else:
-        detail = (cloud.stdout or "").strip().splitlines()
-        messages.append("cloud-init: first-boot tasks finished" +
-                        (f" ({detail[-1]})" if cloud.returncode and detail else "."))
+        cloud_probe = None
+    if cloud_probe is not None:
+        while True:
+            raw_status = (cloud_probe.stdout or "").strip()
+            match = re.search(r"(?im)^status:\s*(running|done|error|disabled|degraded)\b", raw_status)
+            cloud_state = match.group(1).lower() if match else "unknown"
+            if cloud_state != "running":
+                messages.append(f"cloud-init: status is {cloud_state}.")
+                if raw_status and cloud_state in {"error", "degraded", "unknown"}:
+                    messages.extend(f"cloud-init detail: {line}" for line in raw_status.splitlines())
+                break
+            now = clock()
+            if now >= deadline:
+                raise RuntimeError("cloud-init is still running; review its status and rerun setup")
+            if now - last_report >= 15:
+                progress(f"Waiting for cloud-init to finish ({int(now - (deadline - timeout))}s elapsed; status: running)...")
+                last_report = now
+            sleep(min(interval, max(0.0, deadline - now)))
+            try:
+                cloud_probe = runner(["cloud-init", "status"], capture_output=True, text=True,
+                                     check=False, timeout=10)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError("cloud-init status check timed out; rerun setup after reviewing system logs") from exc
 
-    deadline = clock() + timeout
-    last_report = -interval
+    last_report = -15.0
     while True:
         processes = runner(["ps", "-eo", "pid=,args="], capture_output=True,
                            text=True, check=False, timeout=10)
@@ -294,7 +313,8 @@ def wait_for_first_boot_tasks(
             pids = ", ".join(pid for pid, _ in busy)
             raise RuntimeError(f"Package manager is still busy (PID {pids}); wait for Ubuntu updates, then rerun setup")
         if now - last_report >= 30:
-            progress("Waiting for Ubuntu package updates to finish before installing KEN-NET...")
+            pids = ", ".join(f"PID {pid} ({command})" for pid, command in busy)
+            progress(f"Waiting for Ubuntu package updates before KEN-NET setup ({int(now - (deadline - timeout))}s elapsed): {pids}")
             last_report = now
         sleep(min(interval, max(0.0, deadline - now)))
 

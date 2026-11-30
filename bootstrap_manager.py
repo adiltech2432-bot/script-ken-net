@@ -38,8 +38,8 @@ def provision_all(*, ask: Callable[[str], str] = input) -> bool:
     supported, detail = supported_host()
     if not supported:
         raise RuntimeError(detail)
-    if not os.isatty(0) or not os.isatty(1):
-        raise RuntimeError("First-boot setup is interactive; run it from a real terminal")
+    if not os.isatty(0):
+        raise RuntimeError("First-boot setup needs terminal input; run it from an SSH terminal")
 
     print("\nKEN-NET first-boot setup")
     print(f"Supported host: {detail}")
@@ -289,11 +289,14 @@ def _install_dnstt(domain: str) -> None:
 
 
 def main() -> int:
-    try:
-        return 0 if provision_all() else 1
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-        print(f"First-boot setup stopped: {exc}")
-        return 1
+    from install_logging import live_subprocess_logging
+
+    with live_subprocess_logging():
+        try:
+            return 0 if provision_all() else 1
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"First-boot setup stopped: {exc}")
+            return 1
 
 
 if __name__ == "__main__":

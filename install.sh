@@ -6,8 +6,16 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
+INSTALL_LOG="/var/log/kennet-install.log"
+install -d -o root -g root -m 0750 /var/log
+touch "${INSTALL_LOG}"
+chown root:root "${INSTALL_LOG}"
+chmod 0600 "${INSTALL_LOG}"
+exec > >(tee -a "${INSTALL_LOG}") 2>&1
+printf '\n===== KEN-NET installation started %s =====\n' "$(date -Is)"
+
 if [[ ! -e "/opt/kennet-panel/BUILD" && "${KENNET_SKIP_PROVISION:-0}" != "1" ]]; then
-  if [[ ! -t 1 || ! -r /dev/tty ]]; then
+  if [[ ! -r /dev/tty ]]; then
     echo "A new-server install needs an interactive terminal. Start it from an SSH terminal." >&2
     exit 1
   fi
@@ -34,7 +42,7 @@ fi
 if [[ -z "${BUILD_ID}" ]]; then
   BUILD_ID="local-$(date -u +%Y%m%dT%H%M%SZ)"
 fi
-REQUIRED=(VERSION panel.py dashboard_tui.py services_manager.py service_catalog.py terminal_ui.py settings_manager.py dropbear_manager.py wireguard_manager.py dnstt_manager.py dnstt_mux.py udp_custom_manager.py gateway_manager.py websocket_tunnel.py openvpn_manager.py ssh_ip_limit.py host_readiness.py bootstrap_manager.py test_panel.py test_dashboard_tui.py test_protocol_additions.py test_services_manager.py test_service_catalog.py test_gateway_manager.py test_openvpn_manager.py test_settings_manager.py test_ssh_ip_limit.py test_bootstrap_manager.py test_host_readiness.py)
+REQUIRED=(VERSION panel.py dashboard_tui.py services_manager.py service_catalog.py terminal_ui.py settings_manager.py dropbear_manager.py wireguard_manager.py dnstt_manager.py dnstt_mux.py udp_custom_manager.py gateway_manager.py websocket_tunnel.py openvpn_manager.py ssh_ip_limit.py host_readiness.py install_logging.py bootstrap_manager.py test_panel.py test_dashboard_tui.py test_protocol_additions.py test_services_manager.py test_service_catalog.py test_gateway_manager.py test_openvpn_manager.py test_settings_manager.py test_ssh_ip_limit.py test_bootstrap_manager.py test_host_readiness.py test_install_logging.py)
 
 for file in "${REQUIRED[@]}"; do
   if [[ ! -f "${SOURCE_DIR}/${file}" ]]; then
@@ -47,7 +55,7 @@ done
 python3 -m py_compile "${SOURCE_DIR}/panel.py" "${SOURCE_DIR}/dashboard_tui.py" "${SOURCE_DIR}/services_manager.py" "${SOURCE_DIR}/service_catalog.py" "${SOURCE_DIR}/terminal_ui.py" "${SOURCE_DIR}/settings_manager.py" "${SOURCE_DIR}/dropbear_manager.py" "${SOURCE_DIR}/wireguard_manager.py" \
   "${SOURCE_DIR}/dnstt_manager.py" "${SOURCE_DIR}/dnstt_mux.py" "${SOURCE_DIR}/udp_custom_manager.py" \
   "${SOURCE_DIR}/gateway_manager.py" "${SOURCE_DIR}/websocket_tunnel.py" "${SOURCE_DIR}/openvpn_manager.py" "${SOURCE_DIR}/ssh_ip_limit.py"
-python3 -m py_compile "${SOURCE_DIR}/host_readiness.py" "${SOURCE_DIR}/bootstrap_manager.py"
+python3 -m py_compile "${SOURCE_DIR}/host_readiness.py" "${SOURCE_DIR}/install_logging.py" "${SOURCE_DIR}/bootstrap_manager.py"
 
 install -d -o root -g root -m 0755 "${DEST_DIR}"
 if [[ -f "${DEST_DIR}/panel.py" ]] && ! cmp -s "${SOURCE_DIR}/panel.py" "${DEST_DIR}/panel.py"; then
@@ -198,7 +206,7 @@ if [[ "${FIRST_INSTALL}" -eq 1 && "${KENNET_SKIP_PROVISION:-0}" != "1" ]]; then
     echo "First-boot provisioning needs a terminal. Re-run: sudo python3 ${DEST_DIR}/bootstrap_manager.py" >&2
     exit 1
   fi
-  python3 "${DEST_DIR}/bootstrap_manager.py" </dev/tty
+  python3 -u "${DEST_DIR}/bootstrap_manager.py" </dev/tty
 else
   echo "Protocol services are managed by the panel. On an existing VPS, use each protocol's Install service action."
 fi
