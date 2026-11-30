@@ -6,8 +6,27 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
+if [[ ! -e "/opt/kennet-panel/BUILD" && "${KENNET_SKIP_PROVISION:-0}" != "1" ]]; then
+  if [[ ! -t 1 || ! -r /dev/tty ]]; then
+    echo "A new-server install needs an interactive terminal. Start it from an SSH terminal." >&2
+    exit 1
+  fi
+  python3 - "$(dirname -- "${BASH_SOURCE[0]}")/bootstrap_manager.py" <<'PY'
+import runpy, sys
+module = runpy.run_path(sys.argv[1])
+ok, reason = module["supported_host"]()
+if not ok:
+    print(f"Unsupported host: {reason}", file=sys.stderr)
+    raise SystemExit(1)
+PY
+fi
+
 SOURCE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEST_DIR="/opt/kennet-panel"
+FIRST_INSTALL=0
+if [[ ! -e "${DEST_DIR}/BUILD" ]]; then
+  FIRST_INSTALL=1
+fi
 BUILD_ID="${KENNET_BUILD_ID:-}"
 if [[ -z "${BUILD_ID}" ]]; then
   BUILD_ID="$(git -C "${SOURCE_DIR}" rev-parse --verify HEAD 2>/dev/null || true)"
@@ -15,7 +34,7 @@ fi
 if [[ -z "${BUILD_ID}" ]]; then
   BUILD_ID="local-$(date -u +%Y%m%dT%H%M%SZ)"
 fi
-REQUIRED=(VERSION panel.py dashboard_tui.py services_manager.py service_catalog.py terminal_ui.py settings_manager.py dropbear_manager.py wireguard_manager.py dnstt_manager.py dnstt_mux.py udp_custom_manager.py gateway_manager.py websocket_tunnel.py openvpn_manager.py ssh_ip_limit.py)
+REQUIRED=(VERSION panel.py dashboard_tui.py services_manager.py service_catalog.py terminal_ui.py settings_manager.py dropbear_manager.py wireguard_manager.py dnstt_manager.py dnstt_mux.py udp_custom_manager.py gateway_manager.py websocket_tunnel.py openvpn_manager.py ssh_ip_limit.py bootstrap_manager.py test_panel.py test_dashboard_tui.py test_protocol_additions.py test_services_manager.py test_service_catalog.py test_gateway_manager.py test_openvpn_manager.py test_settings_manager.py test_ssh_ip_limit.py test_bootstrap_manager.py)
 
 for file in "${REQUIRED[@]}"; do
   if [[ ! -f "${SOURCE_DIR}/${file}" ]]; then
@@ -28,6 +47,7 @@ done
 python3 -m py_compile "${SOURCE_DIR}/panel.py" "${SOURCE_DIR}/dashboard_tui.py" "${SOURCE_DIR}/services_manager.py" "${SOURCE_DIR}/service_catalog.py" "${SOURCE_DIR}/terminal_ui.py" "${SOURCE_DIR}/settings_manager.py" "${SOURCE_DIR}/dropbear_manager.py" "${SOURCE_DIR}/wireguard_manager.py" \
   "${SOURCE_DIR}/dnstt_manager.py" "${SOURCE_DIR}/dnstt_mux.py" "${SOURCE_DIR}/udp_custom_manager.py" \
   "${SOURCE_DIR}/gateway_manager.py" "${SOURCE_DIR}/websocket_tunnel.py" "${SOURCE_DIR}/openvpn_manager.py" "${SOURCE_DIR}/ssh_ip_limit.py"
+python3 -m py_compile "${SOURCE_DIR}/bootstrap_manager.py"
 
 install -d -o root -g root -m 0755 "${DEST_DIR}"
 if [[ -f "${DEST_DIR}/panel.py" ]] && ! cmp -s "${SOURCE_DIR}/panel.py" "${DEST_DIR}/panel.py"; then
@@ -123,6 +143,9 @@ install -o root -g root -m 0644 "${SOURCE_DIR}/test_services_manager.py" "${DEST
 install -o root -g root -m 0644 "${SOURCE_DIR}/test_service_catalog.py" "${DEST_DIR}/test_service_catalog.py"
 install -o root -g root -m 0644 "${SOURCE_DIR}/test_gateway_manager.py" "${DEST_DIR}/test_gateway_manager.py"
 install -o root -g root -m 0644 "${SOURCE_DIR}/test_openvpn_manager.py" "${DEST_DIR}/test_openvpn_manager.py"
+install -o root -g root -m 0644 "${SOURCE_DIR}/test_settings_manager.py" "${DEST_DIR}/test_settings_manager.py"
+install -o root -g root -m 0644 "${SOURCE_DIR}/test_ssh_ip_limit.py" "${DEST_DIR}/test_ssh_ip_limit.py"
+install -o root -g root -m 0644 "${SOURCE_DIR}/test_bootstrap_manager.py" "${DEST_DIR}/test_bootstrap_manager.py"
 
 cat > /usr/local/bin/kennet-panel <<'EOF'
 #!/bin/sh
@@ -136,7 +159,45 @@ EOF
 chown root:root /usr/local/bin/kennet-panel
 chmod 0750 /usr/local/bin/kennet-panel
 
-echo "Installed KEN-NET v${RELEASE_VERSION} build ${BUILD_ID:0:12}. Verify with: sudo kennet-panel --version"
-echo "Start the terminal menu with: sudo kennet-panel"
-echo "SSH, Dropbear, Xray, OpenVPN, UDP Custom, WireGuard, DNSTT, TLS, and WebSocket managers are included."
-echo "Configure the shared domain/TLS gateway before creating Xray, Dropbear WebSocket, or OpenVPN TCP/443 accounts."
+cat > /usr/local/bin/menu <<'EOF'
+#!/bin/sh
+if [ "$(id -u)" -eq 0 ]; then
+  exec /usr/local/bin/kennet-panel "$@"
+fi
+exec sudo -E /usr/local/bin/kennet-panel "$@"
+EOF
+chown root:root /usr/local/bin/menu
+chmod 0750 /usr/local/bin/menu
+
+cat > /etc/profile.d/kennet-menu.sh <<'EOF'
+case "$-" in
+  *i*) ;;
+  *) return ;;
+esac
+[ -t 0 ] && [ -t 1 ] || return
+[ "$(id -u)" -ge 1000 ] || return
+[ "${KENNET_SKIP_LOGIN_MENU:-0}" = "1" ] && return
+[ -x /usr/local/bin/menu ] || return
+KENNET_MENU_MARKER="${HOME}/.kennet-menu-first-login-done"
+if [ ! -e "$KENNET_MENU_MARKER" ]; then
+  printf 'Opening KEN-NET dashboard. You can reopen it anytime with: menu or sudo menu\n'
+  if /usr/local/bin/menu; then
+    (umask 077; : > "$KENNET_MENU_MARKER") 2>/dev/null || true
+  fi
+fi
+unset KENNET_MENU_MARKER
+EOF
+chown root:root /etc/profile.d/kennet-menu.sh
+chmod 0644 /etc/profile.d/kennet-menu.sh
+
+echo "Installed KEN-NET v${RELEASE_VERSION} build ${BUILD_ID:0:12}. Verify with: menu --version"
+echo "Start the terminal menu with: menu or sudo menu"
+if [[ "${FIRST_INSTALL}" -eq 1 && "${KENNET_SKIP_PROVISION:-0}" != "1" ]]; then
+  if [[ ! -t 1 || ! -r /dev/tty ]]; then
+    echo "First-boot provisioning needs a terminal. Re-run: sudo python3 ${DEST_DIR}/bootstrap_manager.py" >&2
+    exit 1
+  fi
+  python3 "${DEST_DIR}/bootstrap_manager.py" </dev/tty
+else
+  echo "Protocol services are managed by the panel. On an existing VPS, use each protocol's Install service action."
+fi

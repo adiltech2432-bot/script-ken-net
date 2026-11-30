@@ -54,7 +54,8 @@ def install_tools() -> bool:
     """Build the upstream DNSTT server and client into /usr/local/bin."""
     if not hasattr(os, "geteuid") or os.geteuid() != 0:
         raise RuntimeError("Run as root")
-    if input("Go may be installed if needed, then dnstt-server and dnstt-client will be built from the official source. Type YES: ").strip() != "YES":
+    import services_manager
+    if not services_manager.confirm_action("Go may be installed if needed, then dnstt-server and dnstt-client will be built from the official source. Type YES: "):
         return False
     if not shutil.which("go"):
         _run(["apt-get", "update"])
@@ -140,6 +141,23 @@ def configure() -> None:
     _atomic(CONFIG, json.dumps(values, indent=2) + "\n")
 
 
+def configure_for_primary_domain(primary_domain: str) -> dict[str, str]:
+    """Derive the DNSTT zone and nameserver from the shared panel domain."""
+    domain = primary_domain.strip().lower().rstrip(".")
+    if not DOMAIN_RE.fullmatch(domain):
+        raise ValueError("A valid primary domain is required to configure DNSTT")
+    values = {
+        "base_domain": f"dnstt.{domain}",
+        "nameserver_host": f"ns1.{domain}",
+        "doh_url": "https://cloudflare-dns.com/dns-query",
+        "forward_address": "127.0.0.1:443",
+        "server_binary": "/usr/local/bin/dnstt-server",
+        "dns_listen": "0.0.0.0:53",
+    }
+    _atomic(CONFIG, json.dumps(values, indent=2) + "\n")
+    return values
+
+
 def _routes(config: dict) -> dict[str, int]:
     routes = _read_json(ROUTES, {"listen": "0.0.0.0:53", "routes": {}})
     if not isinstance(routes.get("routes"), dict):
@@ -221,7 +239,12 @@ def install_router() -> None:
         if active:
             _run(["systemctl", "restart", MUX_UNIT])
         else:
-            _run(["systemctl", "reset-failed", MUX_UNIT])
+            # A unit that has never been loaded is not in systemd's failed
+            # state; reset-failed returns non-zero in that normal first-install
+            # case. Treat cleanup as best-effort, then enable the new unit.
+            subprocess.run(["systemctl", "reset-failed", MUX_UNIT],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=False)
             _run(["systemctl", "enable", "--now", MUX_UNIT])
         try:
             import services_manager

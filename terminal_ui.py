@@ -5,7 +5,8 @@ from __future__ import annotations
 import shutil
 import base64
 import textwrap
-from datetime import date
+from datetime import date, datetime, timezone
+import math
 
 CYAN = "\033[96m"
 BLUE = "\033[94m"
@@ -15,6 +16,9 @@ YELLOW_BG = "\033[48;2;245;197;91m"
 INK = "\033[38;2;13;17;23m"
 MAGENTA = "\033[95m"
 RESET = "\033[0m"
+SETTINGS_CARD_BG = "\033[48;2;19;28;46m"
+SETTINGS_TEXT = "\033[38;2;226;232;240m"
+SETTINGS_MUTED = "\033[38;2;148;163;184m"
 
 
 def clear_screen() -> None:
@@ -68,6 +72,8 @@ def option_cards(title: str, options: list[tuple[str, str]], *, columns: int = 2
                 else:
                     parts.append(item_color + "╭" + content + "─" * (available - len(content)) + "╮" + RESET)
             print(gap.join(parts))
+
+
             continue
         cards: list[list[str]] = []
         for key, label in group:
@@ -124,6 +130,64 @@ def option_cards(title: str, options: list[tuple[str, str]], *, columns: int = 2
             print(gap.join(parts))
 
 
+def settings_option_cards(title: str, groups: list[tuple[str, list[tuple[str, str, str]]]], *,
+                          subtitle: str, clear: bool = True) -> None:
+    """Render a grouped two-column settings menu with a clear visual hierarchy."""
+    if clear:
+        clear_screen()
+    width = max(44, min(shutil.get_terminal_size((80, 24)).columns, 80))
+    columns = 2 if width >= 62 else 1
+    gap = 2 if columns == 2 else 0
+    cell_width = (width - gap * (columns - 1)) // columns
+    inner_width = cell_width - 4
+    action_count = sum(1 for _name, items in groups for key, _label, _color in items if key)
+    card_bg = SETTINGS_CARD_BG
+    text_color = SETTINGS_TEXT
+    muted_color = SETTINGS_MUTED
+
+    count_label = f"{action_count} actions"
+    padding = max(1, width - len(title) - len(count_label) - 5)
+    # Keep this heading representable in legacy Windows console code pages.
+    print(f"\n{YELLOW}\033[1m  {title}\033[0m{' ' * padding}{BLUE}* {count_label}{RESET}")
+    print(f"{muted_color}  {subtitle}{RESET}")
+    print(f"{BLUE}{'─' * width}{RESET}")
+    for group_name, items in groups:
+        if not items:
+            continue
+        print(f"\n{CYAN}\033[1m  {group_name.upper()}{RESET}")
+        for start in range(0, len(items), columns):
+            row = items[start:start + columns]
+            cards: list[list[str]] = []
+            colors: list[str] = []
+            for key, label, color in row:
+                colors.append(color)
+                content = f"[{key}]  {label}"
+                cards.append(textwrap.wrap(content, width=inner_width,
+                                           break_long_words=True, break_on_hyphens=False) or [""])
+            height = max(map(len, cards), default=1) + 2
+            for line_no in range(height):
+                rendered = []
+                for index, lines in enumerate(cards):
+                    color = colors[index]
+                    if line_no == 0:
+                        rendered.append(card_bg + color + "╭" + "─" * (cell_width - 2) + "╮" + RESET)
+                    elif line_no == height - 1:
+                        rendered.append(card_bg + color + "╰" + "─" * (cell_width - 2) + "╯" + RESET)
+                    else:
+                        text = lines[line_no - 1] if line_no - 1 < len(lines) else ""
+                        prefix = next((f"[{key}]" for key, _label, _item_color in row
+                                       if text.startswith(f"[{key}]")), "")
+                        if prefix:
+                            styled = color + "\033[1m" + prefix + RESET + card_bg + text_color + text[len(prefix):]
+                        else:
+                            styled = text_color + text
+                        padding = " " * max(0, inner_width - len(text))
+                        rendered.append(color + "│" + RESET + card_bg + " " + styled + padding + " " +
+                                        card_bg + color + "│" + RESET)
+                if columns == 2 and len(rendered) == 1:
+                    rendered.append(" " * cell_width)
+                print((" " * gap).join(rendered))
+    print(f"\n{BLUE}{'┄' * width}{RESET}")
 def metric_cards(items: list[tuple[str, object]], *, columns: int = 4, color: str = CYAN) -> None:
     """Render compact dashboard metrics in evenly sized terminal cards."""
     if not items:
@@ -159,6 +223,11 @@ def detail_card(title: str, fields: list[tuple[str, object]], *, note: str = "",
     label_width = min(28, max(18, max((len(str(label)) for label, _ in fields), default=18)))
     value_width = max(20, inner - label_width)
     for label, value in fields:
+        if str(label).casefold() == "section":
+            section = str(value).strip().upper()[:width - 6]
+            print(f"{color}├{'─' * (width - 2)}┤{RESET}")
+            print(f"{color}│ {section.center(width - 4)} │{RESET}")
+            continue
         label_lines = textwrap.wrap(str(label), width=label_width, break_long_words=True,
                                     break_on_hyphens=False) or [""]
         value_lines = textwrap.wrap(str(value), width=value_width, break_long_words=True,
@@ -215,13 +284,38 @@ def expiry_status(expires: object) -> str:
     try:
         value = str(expires)
         try:
-            return "EXPIRED" if date.fromisoformat(value) < date.today() else "ACTIVE"
+            return "EXPIRED" if date.fromisoformat(value) <= date.today() else "ACTIVE"
         except ValueError:
             import datetime as dt
             parsed = dt.datetime.fromisoformat(value)
             return "EXPIRED" if parsed <= dt.datetime.now(parsed.tzinfo) else "ACTIVE"
     except ValueError:
         return "UNKNOWN"
+
+
+def remaining_days(expires: object, *, today: date | None = None,
+                   now: datetime | None = None) -> str:
+    """Format the account's remaining validity in whole days."""
+    if not expires:
+        return "No expiry"
+    value = str(expires).strip()
+    try:
+        try:
+            end_date = date.fromisoformat(value)
+            days = (end_date - (today or date.today())).days
+        except ValueError:
+            expiry = datetime.fromisoformat(value)
+            current = now or datetime.now(expiry.tzinfo or timezone.utc)
+            if expiry.tzinfo is None and current.tzinfo is not None:
+                current = current.replace(tzinfo=None)
+            if expiry.tzinfo is not None and current.tzinfo is None:
+                current = current.replace(tzinfo=expiry.tzinfo)
+            days = math.ceil((expiry - current).total_seconds() / 86400)
+    except (TypeError, ValueError, OverflowError):
+        return "Unknown"
+    if days <= 0:
+        return "Expired"
+    return f"{days} day" if days == 1 else f"{days} days"
 
 
 def account_roster(title: str, rows: list[dict[str, object]], *, note: str = "") -> None:
@@ -232,13 +326,14 @@ def account_roster(title: str, rows: list[dict[str, object]], *, note: str = "")
         return
     width = max(64, min(shutil.get_terminal_size((100, 24)).columns, 120))
     name_width = max(16, min(28, width - 63))
-    print(f"{BLUE}{'#':>3}  {'ACCOUNT':<{name_width}}  {'CONNECTION':<12}  {'STATUS':<10}  {'VALID UNTIL':<10}{RESET}")
-    print(f"{BLUE}{'─' * min(width - 4, name_width + 48)}{RESET}")
+    print(f"{BLUE}{'#':>3}  {'ACCOUNT':<{name_width}}  {'CONNECTION':<12}  {'STATUS':<10}  {'VALID UNTIL':<10}  {'DAYS LEFT':<11}{RESET}")
+    print(f"{BLUE}{'─' * min(width - 4, name_width + 56)}{RESET}")
     for index, row in enumerate(rows, 1):
         name = str(row.get("name", "?"))
         connection = str(row.get("connection", "UNKNOWN")).upper()
         status = str(row.get("status", expiry_status(row.get("expires")))).upper()
         expires = str(row.get("expires", "—"))
+        days_left = remaining_days(row.get("expires"))
         if len(name) > name_width:
             name = name[:name_width - 1] + "…"
         if len(expires) > 10:
@@ -248,7 +343,8 @@ def account_roster(title: str, rows: list[dict[str, object]], *, note: str = "")
             connection.endswith((" SESSIONS", " IP", " IPS")))
         connection_color = GREEN if connection in {"ONLINE", "CONNECTED", "RUNNING", "RECENT"} or has_live_count else YELLOW if connection in {"UNKNOWN", "N/A"} else RESET
         status_color = GREEN if status == "ACTIVE" else MAGENTA if status == "EXPIRED" else YELLOW
-        print(f"{CYAN}{index:>3}{RESET}  {name:<{name_width}}  {connection_color}{connection:<12}{RESET}  {status_color}{status:<10}{RESET}  {expires:<10}")
+        days_color = GREEN if days_left not in {"Expired", "No expiry", "Unknown"} else MAGENTA if days_left == "Expired" else YELLOW
+        print(f"{CYAN}{index:>3}{RESET}  {name:<{name_width}}  {connection_color}{connection:<12}{RESET}  {status_color}{status:<10}{RESET}  {expires:<10}  {days_color}{days_left:<11}{RESET}")
         detail = row.get("details")
         if detail:
             print(f"     {YELLOW}↳ {detail}{RESET}")

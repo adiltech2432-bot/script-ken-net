@@ -78,7 +78,7 @@ class SettingsMenuTests(unittest.TestCase):
         choices = [value for number in action_paths.values() for value in (number, "")] + ["0"]
         with ExitStack() as stack:
             stack.enter_context(patch.object(settings_manager.os, "geteuid", return_value=0, create=True))
-            cards = stack.enter_context(patch.object(terminal_ui, "option_cards"))
+            cards = stack.enter_context(patch.object(terminal_ui, "settings_option_cards"))
             stack.enter_context(patch.object(terminal_ui, "heading"))
             stack.enter_context(patch("builtins.input", side_effect=choices))
             for path in action_paths:
@@ -88,20 +88,21 @@ class SettingsMenuTests(unittest.TestCase):
         for action in mockers.values():
             action.assert_called_once()
         self.assertEqual(cards.call_count, 12)
-        first_options = cards.call_args_list[0].args[1]
-        self.assertTrue(cards.call_args_list[0].kwargs["colorful"])
-        self.assertNotIn("9", [key for key, _label in first_options])
-        self.assertIn(("0", "←  Back to dashboard"), first_options)
+        first_groups = cards.call_args_list[0].args[1]
+        first_options = [option for _group, items in first_groups for option in items]
+        self.assertNotIn("9", [key for key, _label, _color in first_options])
+        self.assertIn(("0", "←  Back to dashboard", terminal_ui.GREEN), first_options)
 
     def test_system_settings_menu_hides_websocket_response_option_nine(self):
         with patch.object(settings_manager.os, "geteuid", return_value=0, create=True), \
-             patch.object(terminal_ui, "option_cards") as cards, \
+             patch.object(terminal_ui, "settings_option_cards") as cards, \
              patch.object(terminal_ui, "heading"), \
              patch("builtins.input", return_value="0"):
             settings_manager.menu()
 
-        first_options = cards.call_args.args[1]
-        self.assertNotIn("9", [key for key, _label in first_options])
+        first_groups = cards.call_args.args[1]
+        first_options = [option for _group, items in first_groups for option in items]
+        self.assertNotIn("9", [key for key, _label, _color in first_options])
 
     def test_ssh_banner_accepts_multiline_html_and_unicode(self):
         with tempfile.TemporaryDirectory() as temp_dir:

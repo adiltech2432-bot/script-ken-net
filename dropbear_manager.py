@@ -11,7 +11,7 @@ import services_manager
 
 
 def install() -> None:
-    if input("Install Dropbear on TCP/109 (shared SSH/WebSocket mux) and TCP/143 using existing Linux accounts? Type YES: ").strip() != "YES":
+    if not services_manager.confirm_action("Install Dropbear on TCP/109 (shared SSH/WebSocket mux) and TCP/143 using existing Linux accounts? Type YES: "):
         return
     if not shutil.which("dropbear"):
         subprocess.run(["apt-get", "update"], check=True)

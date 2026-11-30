@@ -23,6 +23,12 @@ class ServiceManagerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             services.expiry_timestamp(trial_minutes=1441)
 
+    def test_date_expiry_is_at_midnight_on_displayed_date(self):
+        from datetime import datetime
+
+        self.assertFalse(services.expiry_reached("2026-11-24", datetime(2026, 11, 23, 23, 59, 59)))
+        self.assertTrue(services.expiry_reached("2026-11-24", datetime(2026, 11, 24, 0, 0, 0)))
+
     def test_ssh_trial_uses_day_after_exact_expiry_for_linux_account(self):
         record = {"domain": "", "accounts": {}}
         with patch.object(services, "expiry_timestamp", return_value="2026-11-18T03:09:48"), \
@@ -37,6 +43,76 @@ class ServiceManagerTests(unittest.TestCase):
             "useradd", "--create-home", "--shell", "/bin/sh", "--expiredate", "2026-11-19", "trialuser"
         ])
         self.assertEqual(record["accounts"]["trialuser"]["expires_at"], "2026-11-18T03:09:48")
+        self.assertEqual(record["accounts"]["trialuser"]["password"], "correct-horse")
+
+    def test_ssh_details_render_saved_password_in_active_connection_lines(self):
+        import terminal_ui
+
+        record = {"username": "alice", "protocol": "ssh", "expires_at": "2026-12-31",
+                  "password": "saved-pass-123", "max_ips": 1}
+        shown = {}
+        fields = [
+            ("Username", "alice"),
+            ("Link SSH WebSocket", "it.confighc.site:80@alice:saved-pass-123"),
+            ("Link SSH TLS endpoint", "it.confighc.site:443@alice:saved-pass-123"),
+            ("Link UDP Custom", "it.confighc.site:1-65535@alice:saved-pass-123"),
+        ]
+        with patch.object(services, "account_details", return_value=record), \
+             patch.object(services, "_ssh_account_fields", return_value=fields) as build_fields, \
+             patch.object(terminal_ui, "detail_card", side_effect=lambda _title, rows, **_kw: shown.update(rows=rows)), \
+             patch.object(terminal_ui, "copy_prompt") as copy_prompt:
+            services.show_account_details("ssh", "alice")
+
+        build_fields.assert_called_once_with("alice", record, password="saved-pass-123")
+        self.assertEqual(shown["rows"], fields)
+        copy_prompt.assert_called_once_with([
+            ("SSH WebSocket", "it.confighc.site:80@alice:saved-pass-123"),
+            ("SSH TLS endpoint", "it.confighc.site:443@alice:saved-pass-123"),
+            ("UDP Custom", "it.confighc.site:1-65535@alice:saved-pass-123"),
+        ])
+
+    def test_ssh_connection_lines_use_requested_host_port_user_password_format(self):
+        import gateway_manager
+        import udp_custom_manager
+        import dnstt_manager
+        import openvpn_manager
+
+        def command_result(command, **_kwargs):
+            return SimpleNamespace(returncode=0, stdout="port 22\n" if command[0] == "sshd" else "")
+
+        with patch.object(services, "state", return_value={"domain": "it.confighc.site"}), \
+             patch.object(services, "_server_public_ip", return_value="203.0.113.10"), \
+             patch.object(services, "ssh_session_sources", return_value={}), \
+             patch.object(services.subprocess, "run", side_effect=command_result), \
+             patch.object(gateway_manager, "is_ready", return_value=(True, "")), \
+             patch.object(gateway_manager, "websocket_bridge_ready", return_value=(True, "")), \
+             patch.object(udp_custom_manager, "ready", return_value=(True, "")), \
+             patch.object(dnstt_manager, "CONFIG", SimpleNamespace(read_text=lambda **_kw: "{}")), \
+             patch.object(dnstt_manager, "list_accounts", return_value={}), \
+             patch.object(openvpn_manager, "_account_state", return_value={"accounts": {}}):
+            fields = services._ssh_account_fields("alice", {"expires_at": "2099-12-31"}, "secret123")
+
+        values = dict(fields)
+        self.assertEqual(values["Link SSH WebSocket"], "it.confighc.site:80@alice:secret123")
+        self.assertEqual(values["Link SSH TLS endpoint"], "it.confighc.site:443@alice:secret123")
+        self.assertEqual(values["Link UDP Custom"], "it.confighc.site:1-65535@alice:secret123")
+
+    def test_ssh_password_reset_persists_new_password_for_details(self):
+        record = {"username": "alice", "protocol": "ssh", "expires_at": "2099-12-31"}
+        data = {"accounts": {"alice": record}}
+        with patch.object(services, "ssh_list", return_value=["alice"]), \
+             patch.object(services, "account_details", return_value=record), \
+             patch.object(services, "state", return_value=data), \
+             patch.object(services, "expiry_reached", return_value=False), \
+             patch.object(services.secrets, "choice", return_value="x"), \
+             patch.object(services, "_atomic") as atomic, \
+             patch.object(services, "_run") as run:
+            password = services.ssh_reset_password("alice")
+
+        self.assertEqual(password, "x" * 24)
+        self.assertEqual(record["password"], password)
+        atomic.assert_called_once_with(services.STATE, json.dumps(data, indent=2) + "\n")
+        run.assert_called_once_with(["chpasswd"], f"alice:{password}\n")
 
     def test_ssh_session_counts_are_per_account_tcp_sessions(self):
         sockets = """ESTAB 0 0 192.0.2.10:22 198.51.100.7:41001 users:((\"sshd\",pid=120,fd=3))
@@ -128,7 +204,7 @@ root 122 /usr/sbin/sshd -D [listener] 0 of 10-100 startups
 
         data = {"accounts": {"bob": {"protocol": "ssh", "max_ips": 1}}}
         with patch.object(services, "state", return_value=data), \
-             patch.object(services, "_linux_account_expiry", return_value=date(2026, 11, 21)), \
+             patch.object(services, "_linux_account_expiry", return_value=date(2026, 11, 22)), \
              patch.object(services, "_expire_linux_user") as expire_user, \
              patch.object(services, "_archive_expired"), \
              patch.object(services, "_atomic"), \
@@ -142,7 +218,7 @@ root 122 /usr/sbin/sshd -D [listener] 0 of 10-100 startups
 
         self.assertEqual(expired, [])
         expire_user.assert_not_called()
-        self.assertEqual(data["accounts"]["bob"]["expires_at"], "2026-11-20")
+        self.assertEqual(data["accounts"]["bob"]["expires_at"], "2026-11-21")
 
     def test_expiry_purge_keeps_legacy_account_without_finite_shadow_expiry(self):
         from datetime import date
@@ -176,7 +252,18 @@ root 122 /usr/sbin/sshd -D [listener] 0 of 10-100 startups
 
         timer = next(text for path, text in captured.items() if path.endswith("kennet-account-expiry.timer"))
         self.assertIn("OnBootSec=5s", timer)
-        self.assertIn("OnUnitActiveSec=5s", timer)
+        self.assertIn("OnUnitInactiveSec=5s", timer)
+        self.assertIn("OnCalendar=*-*-* 00:00:00", timer)
+
+    def test_account_roster_does_not_show_expired_archive_by_default(self):
+        with patch.object(services, "state", return_value={"accounts": {}}), \
+             patch.object(services, "expired_accounts", return_value=[{
+                 "protocol": "ssh", "username": "expired-user", "expires_at": "2026-11-23"
+             }]):
+            self.assertEqual(services.account_roster_rows("ssh", ["expired-user"]), [])
+            rows = services.account_roster_rows("ssh", ["expired-user"], include_expired=True)
+
+        self.assertEqual([row["name"] for row in rows], ["expired-user"])
 
     def test_strict_expiry_cleanup_reports_protocol_manager_failures(self):
         data = {"accounts": {}}
@@ -599,7 +686,8 @@ root 122 /usr/sbin/sshd -D [listener] 0 of 10-100 startups
 
     def test_created_xray_account_prints_protocol_specific_details_and_link(self):
         output = StringIO()
-        with patch.object(services, "state", return_value={"domain": "vpn.example.com"}), redirect_stdout(output):
+        with patch.object(services, "state", return_value={"domain": "vpn.example.com"}), \
+             patch("builtins.input", return_value="0"), redirect_stdout(output):
             services.show_created_account("vless", "alice", "uuid-123", 30)
         text = output.getvalue()
         self.assertIn("VLESS ACCOUNT", text)

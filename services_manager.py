@@ -96,11 +96,10 @@ def expiry_timestamp(days: int = 0, *, trial_minutes: int | None = None) -> str:
 
 def expiry_reached(value: str, now: dt.datetime | None = None) -> bool:
     try:
-        # Account details display date-only expiries as valid through that
-        # calendar day. Trial expiries include a time and are enforced exactly.
+        # Date-only account expiries end at 00:00 on the displayed date.
+        # Trial expiries include a time and are enforced at that exact time.
         if isinstance(value, str) and len(value) == 10:
-            expiry = dt.datetime.combine(dt.date.fromisoformat(value) + dt.timedelta(days=1),
-                                         dt.time.min)
+            expiry = dt.datetime.combine(dt.date.fromisoformat(value), dt.time.min)
         else:
             expiry = dt.datetime.fromisoformat(value)
     except (TypeError, ValueError):
@@ -190,11 +189,17 @@ def restore_expired_account(protocol: str, username: str, days: int) -> str | No
 
 
 def account_roster_rows(protocol: str, names: list[str], *, connections: dict[str, int] | None = None,
-                        connection_unknown: str = "", connection_unit: str = "SESSIONS") -> list[dict[str, object]]:
-    """Build truthful per-account rows, including retained expiry history."""
+                        connection_unknown: str = "", connection_unit: str = "SESSIONS",
+                        include_expired: bool = False) -> list[dict[str, object]]:
+    """Build rows for active accounts; expired archive entries are opt-in."""
     import terminal_ui
     data = state().get("accounts", {})
-    active_names = set(names)
+    protocol = str(protocol).strip().casefold()
+    active_names = {
+        name for name in names
+        if isinstance(data.get(name), dict)
+        and str(data[name].get("protocol", "")).strip().casefold() == protocol
+    }
     rows: list[dict[str, object]] = []
     for username in sorted(active_names, key=str.casefold):
         record = data.get(username, {})
@@ -219,13 +224,14 @@ def account_roster_rows(protocol: str, names: list[str], *, connections: dict[st
         rows.append({"name": username, "connection": connection,
                      "status": terminal_ui.expiry_status(record.get("expires_at")),
                      "expires": record.get("expires_at", "unknown"), "details": details})
-    for record in expired_accounts(protocol):
-        username = str(record.get("username", ""))
-        if username in active_names:
-            continue
-        rows.append({"name": username, "connection": "OFFLINE", "status": "EXPIRED",
-                     "expires": record.get("expires_at", "unknown"),
-                     "details": "Access revoked automatically"})
+    if include_expired:
+        for record in expired_accounts(protocol):
+            username = str(record.get("username", ""))
+            if username in active_names:
+                continue
+            rows.append({"name": username, "connection": "OFFLINE", "status": "EXPIRED",
+                         "expires": record.get("expires_at", "unknown"),
+                         "details": "Access revoked automatically"})
     return sorted(rows, key=lambda row: str(row["name"]).casefold())
 
 
@@ -280,6 +286,16 @@ def set_domain(domain: str, *, issue_certificate: bool = True) -> None:
         gateway_manager.install()
 
 
+def automatic_provisioning() -> bool:
+    """Return whether the first-boot wizard authorized unattended service setup."""
+    return os.environ.get("KENNET_AUTO_PROVISION") == "1"
+
+
+def confirm_action(prompt: str) -> bool:
+    """Keep normal menu confirmations, while honoring the explicit full-setup wizard."""
+    return automatic_provisioning() or input(prompt).strip() == "YES"
+
+
 def open_ports(ports: list[tuple[str, int]]) -> None:
     """Add narrow host-firewall allowances; cannot change a VPS provider firewall."""
     ufw = shutil.which("ufw")
@@ -292,7 +308,7 @@ def open_ports(ports: list[tuple[str, int]]) -> None:
     print("The following UFW allow rules will be added:")
     for proto, port in ports:
         print(f"  {proto.upper()}/{port}")
-    if input("Type YES to apply these host-firewall rules: ").strip() != "YES":
+    if not confirm_action("Type YES to apply these host-firewall rules: "):
         return
     for proto, port in ports:
         _run([ufw, "allow", f"{port}/{proto}"])
@@ -306,7 +322,7 @@ def install_ssh() -> None:
     probe = subprocess.run(["sshd", "-T"], capture_output=True, text=True, check=False)
     if probe.returncode == 0 and "passwordauthentication no" in probe.stdout.lower():
         print("SSH password authentication is currently disabled. Enabling it increases exposure to password guessing.")
-        if input("Type YES to enable password-based SSH logins for managed accounts: ").strip() == "YES":
+        if confirm_action("Type YES to enable password-based SSH logins for managed accounts: "):
             _atomic(Path("/etc/ssh/sshd_config.d/00-kennet-password-auth.conf"), "PasswordAuthentication yes\n", 0o644)
             _run(["sshd", "-t"])
             _run(["systemctl", "restart", "ssh"])
@@ -386,10 +402,11 @@ def ssh_add(username: str, days: int, *, trial: bool = False, trial_minutes: int
         install_ssh_ip_limit()
     password = password or "".join(secrets.choice(string.ascii_letters + string.digits + "!@#%") for _ in range(20))
     expiry = expiry_timestamp(days, trial_minutes=trial_minutes if trial else None)
-    # Linux shadow expiry is day based and expires at the start of the given
-    # date. Keep the OS account alive through the displayed valid-until date;
-    # the expiry timer enforces the exact state timestamp (including trials).
-    linux_expiry = (dt.date.fromisoformat(expiry[:10]) + dt.timedelta(days=1)).isoformat()
+    # Date-only expiry is 00:00 on the displayed date. Shadow expiry has the
+    # same day-level behavior; exact-time trials use the following shadow day
+    # and are enforced by the expiry timer at their timestamp.
+    expiry_day = dt.date.fromisoformat(expiry[:10])
+    linux_expiry = (expiry_day if len(expiry) == 10 else expiry_day + dt.timedelta(days=1)).isoformat()
     _run(["useradd", "--create-home", "--shell", "/bin/sh", "--expiredate", linux_expiry, username])
     try:
         _run(["chpasswd"], f"{username}:{password}\n")
@@ -398,7 +415,11 @@ def ssh_add(username: str, days: int, *, trial: bool = False, trial_minutes: int
         raise
     data = state()
     data["accounts"][username] = {"protocol": "ssh", "expires_at": expiry,
-                                  "trial": trial, "max_ips": int(max_ips)}
+                                  "trial": trial, "max_ips": int(max_ips),
+                                  # STATE is atomically written root-only (0600).
+                                  # Keep the credential so account details can
+                                  # render the user's requested copyable links.
+                                  "password": password}
     _atomic(STATE, json.dumps(data, indent=2) + "\n")
     install_expiry_timer()
     return password
@@ -412,7 +433,7 @@ def udp_add(username: str, days: int = 30, *, trial: bool = False) -> str:
         raise ValueError("Username already exists")
     password = "".join(secrets.choice(string.ascii_letters + string.digits + "!@#%") for _ in range(20))
     expiry = (dt.date.today() + dt.timedelta(days=int(days))).isoformat()
-    linux_expiry = (dt.date.fromisoformat(expiry) + dt.timedelta(days=1)).isoformat()
+    linux_expiry = expiry
     _run(["useradd", "--no-create-home", "--shell", "/usr/sbin/nologin", "--expiredate", linux_expiry, username])
     try:
         _run(["chpasswd"], f"{username}:{password}\n")
@@ -443,8 +464,8 @@ def udp_renew(username: str, days: int) -> None:
     if username not in udp_list() or not 1 <= int(days) <= 3650:
         raise ValueError("Invalid UDP-Custom username or validity period")
     expiry = (dt.date.today() + dt.timedelta(days=int(days))).isoformat()
-    # Shadow's expiry date is the first blocked day; manager dates are inclusive.
-    os_expiry = (dt.date.fromisoformat(expiry) + dt.timedelta(days=1)).isoformat()
+    # Shadow and panel expiry both take effect at 00:00 on the displayed date.
+    os_expiry = expiry
     _run(["chage", "-E", os_expiry, username])
     data = state(); data["accounts"][username]["expires_at"] = expiry
     data["accounts"][username]["trial"] = False
@@ -468,11 +489,52 @@ def ssh_renew(username: str, days: int) -> None:
     if username not in ssh_list(): raise ValueError("Managed SSH account not found")
     if not 1 <= days <= 3650: raise ValueError("Validity must be from 1 to 3650 days")
     expiry=(dt.date.today()+dt.timedelta(days=days)).isoformat()
-    # Manager expiry dates are inclusive; shadow's date is the first blocked day.
-    os_expiry=(dt.date.fromisoformat(expiry)+dt.timedelta(days=1)).isoformat()
+    os_expiry=expiry
     _run(["chage","-E",os_expiry,username])
     data=state(); data["accounts"][username]["expires_at"]=expiry; data["accounts"][username]["trial"]=False
     _atomic(STATE,json.dumps(data,indent=2)+"\n")
+
+
+def ssh_reset_password(username: str) -> str:
+    """Set and retain a new SSH password in the root-only panel state."""
+    if username not in ssh_list():
+        raise ValueError("Managed SSH account not found")
+    record = account_details("ssh", username)
+    if expiry_reached(str(record.get("expires_at", ""))):
+        raise ValueError("Cannot reset the password of an expired SSH account")
+    password = "".join(secrets.choice(string.ascii_letters + string.digits + "!@#%") for _ in range(24))
+    data = state()
+    account = data["accounts"][username]
+    previous_password = account.get("password")
+    account["password"] = password
+    _atomic(STATE, json.dumps(data, indent=2) + "\n")
+    try:
+        _run(["chpasswd"], f"{username}:{password}\n")
+    except Exception:
+        if previous_password is None:
+            account.pop("password", None)
+        else:
+            account["password"] = previous_password
+        _atomic(STATE, json.dumps(data, indent=2) + "\n")
+        raise
+    return password
+
+
+def show_ssh_password_credentials(username: str, password: str) -> None:
+    """Display and offer clipboard copies of the new credential and usable endpoints."""
+    import terminal_ui
+    record = account_details("ssh", username)
+    fields = _ssh_account_fields(username, record, password=password)
+    terminal_ui.detail_card(
+        "SSH PASSWORD UPDATED", fields,
+        note="The password is saved in root-only panel state so this screen can show the connection lines later. Existing sessions stay connected.",
+    )
+    links = [(str(label)[5:], str(value)) for label, value in fields
+             if str(label).startswith("Link ") and not any(
+                 marker in str(value).lower() for marker in
+                 ("not configured", "not installed", "not available", "shown after password reset", "not active"))]
+    terminal_ui.copy_prompt([("SSH username", username), ("SSH password", password),
+                             ("Username and password", f"{username}:{password}"), *links])
 
 
 def _server_public_ip() -> str:
@@ -488,22 +550,33 @@ def _server_public_ip() -> str:
 
 
 def _ssh_account_fields(username: str, record: dict, password: str | None = None) -> list[tuple[str, object]]:
-    """Return the SSH account fields, showing only services actually configured here."""
+    """Return grouped SSH credentials, active transports, and related service data."""
+    snapshot = state()
+    password = password if password is not None else record.get("password")
     server_ip = _server_public_ip()
-    domain = state().get("domain") or server_ip
+    domain = snapshot.get("domain") or server_ip
     expiry = record.get("expires_at", "unknown")
     try:
         parsed = dt.date.fromisoformat(expiry)
         expiry = parsed.strftime("%b %d, %Y")
     except (TypeError, ValueError):
         pass
-    ssh_service = subprocess.run(["systemctl", "is-active", "--quiet", "ssh.service"], check=False).returncode == 0
+
+    def service_active(unit: str) -> bool:
+        try:
+            return subprocess.run(["systemctl", "is-active", "--quiet", unit], check=False,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=2).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    ssh_service = service_active("ssh.service")
     try:
-        sshd = subprocess.run(["sshd", "-T"], capture_output=True, text=True, check=False)
-        ssh_ports = (", ".join(re.findall(r"(?m)^port\s+(\d+)$", sshd.stdout)) or "22/TCP") if ssh_service else "Not active"
-    except OSError:
+        sshd = subprocess.run(["sshd", "-T"], capture_output=True, text=True, check=False, timeout=2)
+        ssh_ports = (", ".join(f"{port}/TCP" for port in re.findall(r"(?m)^port\s+(\d+)$", sshd.stdout)) or "22/TCP") if ssh_service else "Not active"
+    except (OSError, subprocess.SubprocessError):
         ssh_ports = "22/TCP" if ssh_service else "Not active"
-    dropbear = subprocess.run(["systemctl", "is-active", "--quiet", "kennet-dropbear.service"], check=False).returncode == 0
+    dropbear = service_active("kennet-dropbear.service")
     try:
         import gateway_manager
         gateway_ready = gateway_manager.is_ready()[0]
@@ -515,69 +588,100 @@ def _ssh_account_fields(username: str, record: dict, password: str | None = None
         udp_ready = udp_custom_manager.ready()[0]
     except (ImportError, OSError, ValueError, RuntimeError):
         udp_ready = False
+    dns_config: dict = {}
+    dns_accounts: dict = {}
     try:
         import dnstt_manager
         dns_config = json.loads(dnstt_manager.CONFIG.read_text(encoding="utf-8"))
-        dnstt_host = str(dns_config.get("nameserver_host") or "Not configured")
-        # Read keys through the account registry so the key shown belongs to a
-        # managed endpoint; a stale directory must not look like a live account.
         dns_accounts = dnstt_manager.list_accounts()
-        endpoint_keys = []
-        for endpoint_name, endpoint in sorted(dns_accounts.items(), key=lambda item: item[0].casefold()):
-            key_dir = endpoint.get("key_dir")
-            key_file = Path(key_dir) / "server.pub" if key_dir else Path(dnstt_manager.ACCOUNT_DIR) / endpoint_name / "server.pub"
-            try:
-                public_key = key_file.read_text(encoding="utf-8").strip()
-            except OSError:
-                continue
-            if public_key:
-                endpoint_keys.append(f"{endpoint_name} ({endpoint.get('domain', 'unknown')}): {public_key}")
-        dns_public_key = "; ".join(endpoint_keys) if endpoint_keys else "No DNSTT endpoints configured"
     except (ImportError, OSError, ValueError, AttributeError, json.JSONDecodeError):
-        dnstt_host = "Not configured"
-        dns_public_key = "DNSTT manager/configuration unavailable"
-    ovpn_tcp = subprocess.run(["systemctl", "is-active", "--quiet", "openvpn-server@server-tcp.service"], check=False).returncode == 0
-    ovpn_udp = subprocess.run(["systemctl", "is-active", "--quiet", "openvpn-server@server-udp.service"], check=False).returncode == 0
-    squid = subprocess.run(["systemctl", "is-active", "--quiet", "squid.service"], check=False).returncode == 0
-    badvpn = [str(port) for unit, port in (("badvpn1.service", 7100), ("badvpn2.service", 7200), ("badvpn3.service", 7300))
-              if subprocess.run(["systemctl", "is-active", "--quiet", unit], check=False).returncode == 0]
-    shared_login_services = ["OpenSSH"] if ssh_service else []
-    if dropbear:
-        shared_login_services.append("Dropbear")
-    if gateway_ready and websocket_ready:
-        shared_login_services.extend(["SSH WebSocket", "SSH over TLS/WebSocket", "HTTP Custom WebSocket"])
-    if udp_ready:
-        shared_login_services.append("UDP Custom")
-    return [
+        dns_config, dns_accounts = {}, {}
+    nameserver = str(dns_config.get("nameserver_host") or "Not configured")
+    resolver = str(dns_config.get("doh_url") or "Not configured")
+    ovpn_tcp = service_active("openvpn-server@server-tcp.service")
+    ovpn_udp = service_active("openvpn-server@server-udp.service")
+    try:
+        import openvpn_manager
+        ovpn_accounts = openvpn_manager._account_state().get("accounts", {})
+    except (ImportError, OSError, ValueError, RuntimeError):
+        ovpn_accounts = {}
+    try:
+        peers = ssh_session_sources().get(username, [])
+        hosts = set()
+        for peer in peers:
+            host = peer[1:peer.rfind("]:")] if peer.startswith("[") and "]:" in peer else peer.rpartition(":")[0] or peer
+            hosts.add(host)
+        sessions, remote_ips = len(peers), ", ".join(sorted(hosts)) or "none"
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        sessions, remote_ips = "Unavailable", "Unavailable"
+
+    fields: list[tuple[str, object]] = [
+        ("section", "ACCOUNT CREDENTIALS"),
         ("Username", username),
-        ("Password", password if password is not None else "Not retrievable after creation; renew/reset it"),
-        ("Shared SSH account", ", ".join(shared_login_services) or "No compatible SSH transport is active"),
-        ("IP", server_ip),
-        ("Host", domain),
-        ("Host SlowDNS", "Not included; DNSTT is a separate protocol"),
-        ("DNSTT nameserver", dnstt_host),
-        ("Location", state().get("location") or "Not configured"),
-        ("Port OpenSSH", ssh_ports),
-        ("Port UDP SSH", "Not included; UDP Custom is managed separately"),
-        ("Port Dropbear", "109, 143/TCP" if dropbear else "Not installed"),
-        ("Port Dropbear WS", "443, 109/TCP" if dropbear and gateway_ready and websocket_ready else "Not configured"),
-        ("Port SSH WS SSL", "443/TCP" if gateway_ready and websocket_ready else "Not configured"),
-        ("Port SSH WS / HTTP Custom proxy", "80, 8080/TCP" if gateway_ready and websocket_ready else "Not configured"),
-        ("Port SSL/TLS", "443/TCP" if gateway_ready else "Not configured"),
-        ("OpenVPN WebSocket (separate certificate account)", "443/TCP" if ovpn_tcp and gateway_ready and websocket_ready else "Not configured"),
-        ("OpenVPN TLS (separate certificate account)", "443/TCP" if ovpn_tcp and gateway_ready else "Not configured"),
-        ("OpenVPN TCP (separate certificate account)", "443, 1194/TCP" if ovpn_tcp else "Not installed"),
-        ("OpenVPN UDP (separate certificate account)", "2200/UDP" if ovpn_udp else "Not installed"),
-        ("Proxy Squid", "3128/TCP" if squid else "Optional; not installed"),
-        ("BadVPN UDP", ", ".join(badvpn) if badvpn else "Optional; not installed"),
-        ("DNSTT endpoint public keys", dns_public_key),
-        ("UDP Custom", f"{domain}:1-65535@{username}:{password or '<password not retrievable>'}" if udp_ready else "Not installed"),
-        ("SSH WebSocket", f"{domain}:80@{username}:{password or '<password not retrievable>'}" if gateway_ready and websocket_ready else "Not configured"),
-        ("SSH TLS/SSL endpoint", f"{domain}:443@{username}:{password or '<password not retrievable>'}" if gateway_ready and websocket_ready else "Not configured"),
-        ("Payload WSS", f"GET /ssh-ws HTTP/1.1[crlf]Host: {domain}[crlf]Upgrade: websocket[crlf][crlf]" if gateway_ready and websocket_ready else "Not configured"),
-        ("Allowed IPs", "Unlimited" if not int(record.get("max_ips", 0)) else str(record.get("max_ips"))),
-        ("Expired", expiry),
+        ("Password", password if password is not None else "Not stored in recoverable form; type RESET below to create and display a new password"),
+        ("Account status", "EXPIRED" if expiry_reached(record.get("expires_at", "")) else "ACTIVE"),
+        ("Valid until", expiry),
+        ("Account type", "TRIAL" if record.get("trial") else "REGULAR"),
+        ("Current SSH sessions", sessions),
+        ("Connected remote IPs", remote_ips),
+        ("Allowed source IPs", "Unlimited" if not int(record.get("max_ips", 0)) else record.get("max_ips")),
+        ("section", "SSH SERVICES SHARING THIS LOGIN"),
+        ("Server public IP", server_ip),
+        ("SSH host", domain),
+        ("OpenSSH", f"ACTIVE · {ssh_ports}" if ssh_service else "NOT ACTIVE"),
+        ("Dropbear", "ACTIVE · 109, 143/TCP" if dropbear else "NOT ACTIVE"),
+        ("Dropbear WebSocket", "ACTIVE · 109, 443/TCP" if dropbear and gateway_ready and websocket_ready else "NOT CONFIGURED"),
+        ("SSH WebSocket / HTTP Custom", "ACTIVE · 80, 8080/TCP" if gateway_ready and websocket_ready else "NOT CONFIGURED"),
+        ("SSH TLS/WebSocket", "ACTIVE · 443/TCP" if gateway_ready and websocket_ready else "NOT CONFIGURED"),
+        ("UDP Custom", "ACTIVE · UDP ports 1-65535 (reserved ports excluded)" if udp_ready else "NOT INSTALLED"),
+        ("TLS certificate", "ACTIVE · TCP/443" if gateway_ready else "NOT CONFIGURED"),
+        ("section", "SEPARATE SERVICES — DIFFERENT CREDENTIALS"),
+        ("OpenVPN TCP", f"ACTIVE · 443, 1194/TCP · {len(ovpn_accounts)} separate certificate accounts" if ovpn_tcp else "NOT ACTIVE"),
+        ("OpenVPN UDP", "ACTIVE · 2200/UDP (separate certificate account)" if ovpn_udp else "NOT ACTIVE"),
+        ("OpenVPN WebSocket/TLS", "ACTIVE · TCP/443" if ovpn_tcp and gateway_ready and websocket_ready else "NOT CONFIGURED"),
+        ("OpenVPN account with same username", "YES (separate certificate)" if username in ovpn_accounts else "NO"),
+        ("DNS tunnel / SlowDNS", "Separate DNSTT service; it does not use the SSH password"),
+        ("DNSTT router", "ACTIVE · 53/UDP" if service_active("kennet-dnstt-router.service") else "NOT ACTIVE"),
+        ("DNSTT nameserver", nameserver),
+        ("DNS-over-HTTPS resolver", resolver),
+        ("Proxy Squid", "ACTIVE · 3128/TCP" if service_active("squid.service") else "NOT INSTALLED"),
+        ("BadVPN UDP", ", ".join(f"{port}/UDP" for unit, port in (("badvpn1.service", 7100), ("badvpn2.service", 7200), ("badvpn3.service", 7300)) if service_active(unit)) or "NOT INSTALLED"),
     ]
+    for endpoint_name, endpoint in sorted(dns_accounts.items(), key=lambda item: item[0].casefold()):
+        key_dir = Path(str(endpoint.get("key_dir") or Path(dnstt_manager.ACCOUNT_DIR) / endpoint_name))
+        key_file = key_dir / "server.pub"
+        profile = key_dir / "client" / "client.txt"
+        try:
+            public_key = key_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            public_key = "Not available"
+        try:
+            client_command = next((line.strip() for line in profile.read_text(encoding="utf-8").splitlines()
+                                   if line.startswith("dnstt-client ")), "Not available")
+        except OSError:
+            client_command = "Not available"
+        endpoint_service = str(endpoint.get("service", ""))
+        fields.extend([
+            ("section", f"DNSTT ENDPOINT · {endpoint_name}"),
+            ("Endpoint host", endpoint.get("domain", "unknown")),
+            ("Endpoint service", "ACTIVE" if endpoint_service and service_active(endpoint_service) else "NOT ACTIVE"),
+            ("DNS backend port", f"{endpoint.get('port', 'unknown')}/UDP"),
+            ("Client local port", endpoint.get("local_port", "unknown")),
+            ("Endpoint valid until", endpoint.get("expires_at", "unknown")),
+            ("DNSTT public key", public_key),
+            ("DNSTT client profile", profile),
+            (f"Link DNSTT command · {endpoint_name}", client_command),
+            (f"Link DNSTT public key · {endpoint_name}", public_key),
+        ])
+    fields.extend([
+        ("section", "COPYABLE SSH CONNECTION DATA"),
+        ("Link OpenSSH command", f"ssh {username}@{domain} -p {ssh_ports.split(',')[0].split('/')[0]}" if ssh_service else "OpenSSH is not active"),
+        ("Link UDP Custom", f"{domain}:1-65535@{username}:{password}" if udp_ready and password else "Shown after password reset" if udp_ready else "UDP Custom is not installed"),
+        ("Link SSH WebSocket", f"{domain}:80@{username}:{password}" if gateway_ready and websocket_ready and password else "Shown after password reset" if gateway_ready and websocket_ready else "Not configured"),
+        ("Link SSH TLS endpoint", f"{domain}:443@{username}:{password}" if gateway_ready and websocket_ready and password else "Shown after password reset" if gateway_ready and websocket_ready else "Not configured"),
+        ("Link WSS payload", f"GET /ssh-ws HTTP/1.1[crlf]Host: {domain}[crlf]Upgrade: websocket[crlf][crlf]" if gateway_ready and websocket_ready else "Not configured"),
+    ])
+    return fields
 
 
 def _prompt_ssh_password() -> str:
@@ -601,7 +705,9 @@ ExecStart=/usr/bin/python3 /opt/kennet-panel/services_manager.py --expire
 Description=Periodic Kennet account expiry check
 [Timer]
 OnBootSec=5s
-OnUnitActiveSec=5s
+OnUnitInactiveSec=5s
+OnCalendar=*-*-* 00:00:00
+AccuracySec=1s
 Persistent=true
 [Install]
 WantedBy=timers.target
@@ -615,7 +721,9 @@ WantedBy=timers.target
 
 
 def purge_expired(today: dt.date | None = None, *, strict: bool = False) -> list[str]:
-    today = today or dt.date.today()
+    current = dt.datetime.now()
+    today = today or current.date()
+    expiry_now = dt.datetime.combine(today, current.time())
     data = state()
     expired = []
     cleanup_errors: list[str] = []
@@ -632,13 +740,10 @@ def purge_expired(today: dt.date | None = None, *, strict: bool = False) -> list
             value = (os_expiry - dt.timedelta(days=1)).isoformat()
             record["expires_at"] = value
             _atomic(STATE, json.dumps(data, indent=2) + "\n")
-            if os_expiry <= today:
-                is_expired = True
-            else:
-                continue
+            is_expired = expiry_reached(value, now=expiry_now)
         else:
             try:
-                is_expired = expiry_reached(value)
+                is_expired = expiry_reached(value, now=expiry_now)
             except (TypeError, ValueError):
                 continue
         if not is_expired:
@@ -1115,7 +1220,7 @@ def _install_xray_core() -> None:
 
 
 def xray_install() -> None:
-    if input("This will install/configure the official Xray-core service. Type YES to continue: ").strip() != "YES":
+    if not confirm_action("This will install/configure the official Xray-core service. Type YES to continue: "):
         return
     _install_xray_core()
     if not XRAY_CONFIG.exists():
@@ -1533,10 +1638,25 @@ def show_account_details(protocol: str, username: str) -> None:
     record = account_details("ssh" if protocol == "dropbear" else protocol, username)
     if protocol in {"ssh", "dropbear", "udp"}:
         if protocol == "ssh":
+            password = record.get("password")
+            password = password if isinstance(password, str) and password else None
+            if password is None and __import__("sys").stdin.isatty():
+                choice = input("This account predates password display and its password cannot be recovered. Type RESET to set a new password and show complete connection lines, or press Enter to keep it: ").strip()
+                if choice == "RESET":
+                    password = ssh_reset_password(username)
+                    show_ssh_password_credentials(username, password)
+                    return
+            fields = _ssh_account_fields(username, record, password=password)
             terminal_ui.detail_card(
-                "SSH OVPN ACCOUNT", _ssh_account_fields(username, record),
-                note="This creates one Linux username/password. The same credentials work automatically on each active SSH-compatible service listed above; expiry or deletion revokes them together. OpenVPN, DNSTT, and Xray are separate account systems.",
+                "SSH ACCOUNT & SERVICE DETAILS", fields,
+                note="SSH-compatible transports share this Linux account. OpenVPN certificates and DNSTT endpoints use separate credentials.",
             )
+            if password:
+                copyable = [(str(label)[5:], str(value)) for label, value in fields
+                            if str(label).startswith("Link ") and not any(
+                                marker in str(value).lower() for marker in
+                                ("not configured", "not installed", "not available", "shown after password reset", "not active"))]
+                terminal_ui.copy_prompt(copyable)
             return
         if protocol == "udp":
             port_text = "UDP destination ports 1-65535 (reserved VPN/DNS ports excluded)"
@@ -1567,7 +1687,7 @@ def show_created_account(protocol: str, username: str, credential: str, days: in
         if protocol == "ssh":
             ssh_host = current.get("domain") or _server_public_ip()
             terminal_ui.detail_card(
-                "SSH OVPN ACCOUNT", _ssh_account_fields(username,
+                "SSH ACCOUNT & SERVICE DETAILS", _ssh_account_fields(username,
                     {"expires_at": expires, "trial": trial,
                      "max_ips": state().get("accounts", {}).get(username, {}).get("max_ips", 0)},
                     password=credential),
@@ -1768,8 +1888,10 @@ def account_menu(protocol: str) -> None:
             ("02", "Create account"), ("03", "Renew account"), ("04", "Delete account"),
             ("05", "Show account details"), ("06", "Create trial account"),
             ("07", "List accounts"), ("08", "Show connected sessions"),
-            ("09", "Set domain / TLS certificate"), ("00", "Return")])
-        choice = input("Select option [00-09]: ").strip()
+            ("09", "Set domain / TLS certificate"),
+            *(([("10", "Change account password")] if protocol == "ssh" else [])),
+            ("00", "Return")])
+        choice = input("Select option [00-10]: " if protocol == "ssh" else "Select option [00-09]: ").strip()
         try:
             if choice in {"0", "00"}:
                 return
@@ -1840,6 +1962,14 @@ def account_menu(protocol: str) -> None:
                 username = terminal_ui.select_account(title, names)
                 if username is None: continue
                 show_account_details(protocol, username)
+            elif protocol == "ssh" and choice == "10":
+                username = terminal_ui.select_account(title, ssh_list())
+                if username is None: continue
+                if input(f"Change the SSH password for {username}? Type RESET: ").strip() != "RESET":
+                    print("Password change cancelled.")
+                    continue
+                password = ssh_reset_password(username)
+                show_ssh_password_credentials(username, password)
             elif choice == "7":
                 purge_expired()
                 names = ssh_list() if protocol == "ssh" else xray_list(protocol)

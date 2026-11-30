@@ -159,10 +159,11 @@ def setup_server(interface: str = "wg0") -> None:
     config_path = Path("/etc/wireguard") / f"{interface}.conf"
     if config_path.exists():
         raise FileExistsError(f"Refusing to overwrite existing config: {config_path}")
-    address = input("Interface address [10.66.66.1/24]: ").strip() or "10.66.66.1/24"
+    automated = services_manager.automatic_provisioning()
+    address = "10.66.66.1/24" if automated else input("Interface address [10.66.66.1/24]: ").strip() or "10.66.66.1/24"
     try:
         parsed_address = ipaddress.ip_interface(address)
-        port = int(input("UDP port [51820]: ").strip() or "51820")
+        port = 51820 if automated else int(input("UDP port [51820]: ").strip() or "51820")
     except ValueError as exc:
         raise ValueError("Invalid interface address or UDP port") from exc
     if not isinstance(parsed_address, ipaddress.IPv4Interface):
@@ -181,7 +182,7 @@ def setup_server(interface: str = "wg0") -> None:
     egress = match.group(1)
     print(f"WireGuard will be installed and {interface} configured at {address} on UDP port {port} via {egress}.")
     print("IPv4 forwarding and NAT will be configured. You may also need to open this port in your VPS provider firewall.")
-    if input("Type YES to continue: ").strip() != "YES":
+    if not services_manager.confirm_action("Type YES to continue: "):
         return
     _run(["apt-get", "update"])
     _run(["apt-get", "install", "-y", "wireguard-tools", "iptables"])

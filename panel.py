@@ -134,16 +134,15 @@ def dashboard() -> None:
     print(f"{terminal_ui.GREEN}TROJAN {online_ips('trojan')}/{totals['trojan']} accounts{terminal_ui.RESET}")
     print(f"{terminal_ui.GREEN}WIREGUARD {wg_online}/{wg_total} peers  DNSTT {dnstt_ready}/{dnstt_total} active endpoints{terminal_ui.RESET}")
     protocol_options = [("01", "◆ SSH"), ("02", "◉ VMESS"), ("03", "◇ VLESS"), ("04", "● TROJAN"),
-                        ("05", "▧ SHADOWSOCKS"), ("06", "▣ DROPBEAR"), ("07", "◍ OPENVPN"),
-                        ("08", "↯ UDP CUSTOM"), ("09", "◈ WIREGUARD"), ("10", "≋ SLOWDNS"),
-                        ("11", "⇄ DNSTT"), ("12", "✦ TLS / DOMAIN")]
+                        ("05", "▧ SHADOWSOCKS"), ("08", "↯ UDP CUSTOM"),
+                        ("09", "◈ WIREGUARD"), ("11", "⇄ DNSTT"), ("12", "✦ TLS / DOMAIN")]
     terminal_ui.option_cards("PROTOCOLS  •  ACCOUNT MANAGEMENT", protocol_options,
                              columns=3, clear=False, colorful=True)
-    terminal_ui.option_cards("SETTINGS & TOOLS", [("13", "System settings"), ("14", "Protocol status"),
-                           ("15", "Services / ports"), ("0", "Exit")], columns=2,
+    terminal_ui.option_cards("SETTINGS & TOOLS", [("10", "System settings"), ("11", "Protocol status"),
+                           ("12", "Services / ports"), ("0", "Exit")], columns=2,
                            color=terminal_ui.YELLOW, clear=False)
     print("\n" + "─ " * (width // 2))
-    print("Select option [0-15]: ", end="", flush=True)
+    print("Select option [0-12]: ", end="", flush=True)
 
 
 def is_root() -> bool:
@@ -330,16 +329,16 @@ def legacy_main() -> int:
         choice = input().strip()
         if choice == "0":
             return 0
-        if choice == "14":
+        if choice == "11":
             show_status()
-        elif choice == "15":
+        elif choice == "12":
             import service_catalog
             service_catalog.show()
-        elif choice == "13":
+        elif choice == "10":
             import settings_manager
             settings_manager.menu()
-        elif choice.isdigit() and 1 <= int(choice) <= 12:
-            ordered = ("ssh", "vmess", "vless", "trojan", "shadowsocks", "dropbear", "openvpn", "udp", "wireguard", "slowdns", "dnstt", "tls")
+        elif choice.isdigit() and 1 <= int(choice) <= 9:
+            ordered = ("ssh", "vmess", "vless", "trojan", "shadowsocks", "udp", "wireguard", "dnstt", "tls")
             p = next(item for item in PROTOCOLS if item.key == ordered[int(choice) - 1])
             manage_protocol(p)
         else:

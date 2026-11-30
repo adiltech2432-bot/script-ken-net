@@ -447,20 +447,40 @@ def menu() -> None:
         "4": ("◎  Change server domain", change_domain),
         "5": ("⌁  Change DNSTT nameserver", change_nameserver),
         "6": ("⚿  Rotate DNSTT keys", rotate_dnstt_keys),
-        "7": ("▣  Change SSH banner (text / HTML)", change_banner),
+        "7": ("▣  Edit SSH banner", change_banner),
         "8": ("↗  FAST.com speed test", speed_test),
         "10": ("⏻  Server restart / reboot", restart_or_reboot),
         "11": ("◷  Daily VPS auto reboot", daily_auto_reboot),
-        "12": ("⌫  Delete all expired accounts", delete_expired_accounts),
+        "12": ("⌫  Remove expired accounts", delete_expired_accounts),
     }
+    groups = [
+        ("Monitoring", [
+            ("1", actions["1"][0], terminal_ui.BLUE),
+            ("2", actions["2"][0], terminal_ui.BLUE),
+            ("3", actions["3"][0], terminal_ui.BLUE),
+            ("8", actions["8"][0], terminal_ui.BLUE),
+        ]),
+        ("Network & Access", [
+            ("4", actions["4"][0], terminal_ui.GREEN),
+            ("5", actions["5"][0], terminal_ui.GREEN),
+            ("6", actions["6"][0], terminal_ui.GREEN),
+            ("7", actions["7"][0], terminal_ui.GREEN),
+        ]),
+        ("Maintenance", [
+            ("10", actions["10"][0], terminal_ui.YELLOW),
+            ("11", actions["11"][0], terminal_ui.YELLOW),
+            ("12", actions["12"][0], terminal_ui.MAGENTA),
+        ]),
+        ("Navigation", [
+            ("0", "←  Back to dashboard", terminal_ui.GREEN),
+        ]),
+    ]
     while True:
-        terminal_ui.option_cards(
-            "SYSTEM SETTINGS",
-            [(key, label) for key, (label, _) in actions.items()] + [("0", "←  Back to dashboard")],
-            columns=2, color=terminal_ui.YELLOW, colorful=True,
+        terminal_ui.settings_option_cards(
+            "System Settings", groups,
+            subtitle="Enter a card number to open it",
         )
-        print(f"\n{terminal_ui.BLUE}Enter a card number to open | 0 returns to the dashboard{terminal_ui.RESET}")
-        choice = input("Select setting [0-8, 10-12]: ").strip()
+        choice = input(f"{terminal_ui.GREEN}Select setting [0-8, 10-12]: {terminal_ui.RESET}").strip()
         if choice == "0":
             return
         action = actions.get(choice)

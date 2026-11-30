@@ -79,7 +79,7 @@ def install() -> None:
         raise RuntimeError("The upstream UDP-Custom binary is published for x86_64 only")
     if not shutil.which("curl"):
         services_manager.install_ubuntu_package("curl")
-    if input("Install the upstream ePro UDP-Custom binary and reserve UDP ports 53, 2200, and WireGuard's port? Type YES: ").strip() != "YES":
+    if not services_manager.confirm_action("Install the upstream ePro UDP-Custom binary and reserve UDP ports 53, 2200, and WireGuard's port? Type YES: "):
         return
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o750)
     downloaded = subprocess.run(["curl", "-fL", "--retry", "3", UPSTREAM, "-o", str(BIN)], capture_output=True, text=True, check=False)

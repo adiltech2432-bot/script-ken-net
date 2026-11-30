@@ -59,11 +59,14 @@ CATALOG_SERVICES = {
 }
 
 PROTOCOL_ORDER = tuple(key for _group, _color, keys in GROUPS for key in keys)
-# Stable numeric menu IDs retained from the original panel.py interface.
+# Stable service catalog order retained for backend metadata and status views.
 LEGACY_ORDER = ("ssh", "vmess", "vless", "trojan", "shadowsocks", "dropbear",
                 "openvpn", "udp", "wireguard", "slowdns", "dnstt", "tls")
-TOOLS = (("13", "System settings"), ("14", "Protocol status"),
-         ("15", "Services / ports"), ("0", "Exit"))
+# Compact primary-menu order. These standalone managers remain in the service
+# registry but have no card or direct numeric route from the dashboard.
+MAIN_MENU_ORDER = tuple(key for key in LEGACY_ORDER if key not in {"dropbear", "openvpn", "slowdns"})
+TOOLS = (("10", "System settings"), ("11", "Protocol status"),
+         ("12", "Services / ports"), ("0", "Exit"))
 VERSION_FILE = Path(__file__).with_name("VERSION")
 
 
@@ -83,7 +86,7 @@ RGB = {
     # Restrained translucent-style fills: dark enough to keep text readable.
     "fill_red": (63, 39, 55), "fill_yellow": (65, 52, 32),
     "fill_blue": (30, 48, 70), "fill_green": (28, 55, 49),
-    "fill_selected": (41, 70, 100),
+    "fill_selected": (50, 99, 153),
     "fill_banner": (231, 158, 48), "fill_header": (31, 48, 70),
     "fill_brand": (136, 17, 68),
 }
@@ -109,7 +112,7 @@ def _main_grid_layout(height: int, width: int) -> dict[str, int | bool]:
     summary_width = min(62, max(44, (width - 4) // 2)) if detailed else width - 2
     grid_top = 16 if detailed else 10
     columns = 2 if width >= 72 else 1
-    rows_per_column = (len(PROTOCOL_ORDER) + columns - 1) // columns
+    rows_per_column = (len(MAIN_MENU_ORDER) + columns - 1) // columns
     footer_y = height - 3
     card_height = max(1, min(6, (footer_y - grid_top - 5) // rows_per_column))
     grid_bottom = grid_top + 1 + rows_per_column * card_height
@@ -124,6 +127,13 @@ def _legacy_protocol_key(number: int) -> str:
     if number < 1 or number > len(LEGACY_ORDER):
         raise ValueError(f"Protocol option must be between 1 and {len(LEGACY_ORDER)}")
     return LEGACY_ORDER[number - 1]
+
+
+def _main_menu_protocol_key(number: int) -> str:
+    """Resolve a visible, compactly numbered dashboard protocol option."""
+    if number < 1 or number > len(MAIN_MENU_ORDER):
+        raise ValueError(f"Protocol option must be between 1 and {len(MAIN_MENU_ORDER)}")
+    return MAIN_MENU_ORDER[number - 1]
 
 
 @dataclass
@@ -852,11 +862,11 @@ class Dashboard:
         icons = {"ssh": ">_", "vmess": "<>" , "vless": "<>" , "trojan": "<>" ,
                  "shadowsocks": "~", "dropbear": "*", "openvpn": "O", "udp": "#",
                  "wireguard": "W", "slowdns": "~", "dnstt": "@", "tls": "*"}
-        short_number = {key: f"{index:02}" for index, key in enumerate(LEGACY_ORDER, 1)}
+        short_number = {key: f"{index:02}" for index, key in enumerate(MAIN_MENU_ORDER, 1)}
         by_key = {row.key: row for row in self.rows}
         # Keep the visual order identical to the public numeric menu. Grouped
         # service order is still used by the collectors and status model.
-        for index, key in enumerate(LEGACY_ORDER):
+        for index, key in enumerate(MAIN_MENU_ORDER):
             row = by_key.get(key)
             if row is None:
                 continue
@@ -872,20 +882,33 @@ class Dashboard:
             left, right, vertical, horizontal = ("+", "+", "|", "-") if self.ascii else ("╭", "╮", "│", "─")
             bottom_left, bottom_right = ("+", "+") if self.ascii else ("╰", "╯")
             title = f" [{short_number[key]}] {row.title}  {icon} "
+            if selected:
+                # A solid, cool highlight gives the active protocol the pill
+                # treatment from the reference while staying readable in TTYs.
+                for card_row in range(card_height):
+                    self.put(y + card_row, x, " " * card_width, "fill_selected",
+                             width=card_width)
             if card_height == 1:
                 inside = title[:max(0, card_width - 2)].ljust(card_width - 2)
-                self.put(y, x, left + inside + right, border, bold=selected, width=card_width)
-                self.put(y, x + 2, title, row.color, bold=True, width=card_width - 4)
+                self.put(y, x, left + inside + right,
+                         "fill_selected" if selected else border, bold=selected, width=card_width)
+                self.put(y, x + 2, title, "fill_selected" if selected else row.color,
+                         bold=True, width=card_width - 4)
                 continue
 
-            self.put(y, x, left + horizontal * (card_width - 2) + right, border, bold=selected)
-            self.put(y, x + 2, title, row.color, bold=True, width=card_width - 4)
+            active_border = "fill_selected" if selected else border
+            active_text = "fill_selected" if selected else row.color
+            self.put(y, x, left + horizontal * (card_width - 2) + right,
+                     active_border, bold=selected)
+            self.put(y, x + 2, title, active_text, bold=True, width=card_width - 4)
             status_color = "ok" if active else "amber" if state == "CHECK" else "dim"
             status = f"{'●' if not self.ascii else '*'}  {state}   {count}"
             for inner_row in range(1, card_height - 1):
-                self.put(y + inner_row, x, vertical, border)
-                self.put(y + inner_row, x + card_width - 1, vertical, border)
-            self.put(y + 1, x + 2, status, status_color, bold=True, width=card_width - 4)
+                self.put(y + inner_row, x, vertical, active_border)
+                self.put(y + inner_row, x + card_width - 1, vertical, active_border)
+            self.put(y + 1, x + 2, status,
+                     "fill_selected" if selected else status_color,
+                     bold=True, width=card_width - 4)
             if card_height >= 4:
                 online = self.snapshot.get("online", {}).get(key)
                 online_label = "ONLINE  —" if online is None else f"ONLINE  {online}"
@@ -899,7 +922,7 @@ class Dashboard:
             if card_height >= 3:
                 self.put(y + card_height - 1, x,
                          bottom_left + horizontal * (card_width - 2) + bottom_right,
-                         border, bold=selected)
+                         active_border, bold=selected)
 
     def _protocol_list(self, top: int, height: int, width: int) -> None:
         self.put(top, 1, "PROTOCOLS", "blue", bold=True)
@@ -907,10 +930,10 @@ class Dashboard:
         columns = 2 if width >= 48 else 1
         card_width = max(18, (width - (columns - 1) * 2) // columns)
         card_height = 3
-        rows_per_column = (len(LEGACY_ORDER) + columns - 1) // columns
-        selected_key = LEGACY_ORDER[self.selected]
-        short_number = {key: f"{index:02}" for index, key in enumerate(LEGACY_ORDER, 1)}
-        for index, key in enumerate(LEGACY_ORDER):
+        rows_per_column = (len(MAIN_MENU_ORDER) + columns - 1) // columns
+        selected_key = MAIN_MENU_ORDER[self.selected]
+        short_number = {key: f"{index:02}" for index, key in enumerate(MAIN_MENU_ORDER, 1)}
+        for index, key in enumerate(MAIN_MENU_ORDER):
             row = next(item for item in self.rows if item.key == key)
             card_row, column = divmod(index, columns)
             x = 1 + column * (card_width + 2)
@@ -941,25 +964,30 @@ class Dashboard:
         border = "violet" if selected else "blue"
         title = f" {number}  {row.title} "
         top_line = left + horizontal * (width - 2) + right
-        self.put(y, x, top_line, border, bold=selected)
-        self.put(y, x + 2, title, row.color, bold=True, reverse=selected,
+        if selected:
+            for card_row in range(3):
+                self.put(y + card_row, x, " " * width, "fill_selected", width=width)
+        active_border = "fill_selected" if selected else border
+        self.put(y, x, top_line, active_border, bold=selected)
+        self.put(y, x + 2, title, "fill_selected" if selected else row.color, bold=True,
                  width=max(1, width - 4))
         active = row.state in {"Active", "Service active"}
         state = "ACTIVE" if active else "CHECK" if "Partial" in row.state else "OFFLINE"
         count = row.count.replace(" accounts", " acc").replace(" certificates", " cert")
         count = count.replace(" endpoints", " endp").replace(" peers", " peers")
         detail = f"{dot} {state}  {count}"
-        self.put(y + 1, x, vertical, border)
-        self.put(y + 1, x + 2, detail, "ok" if active else "amber" if state == "CHECK" else "dim",
-                 bold=selected, reverse=selected, width=max(1, width - 4))
-        self.put(y + 1, x + width - 1, vertical, border)
-        self.put(y + 2, x, left + horizontal * (width - 2) + right, border,
+        self.put(y + 1, x, vertical, active_border)
+        self.put(y + 1, x + 2, detail,
+                 "fill_selected" if selected else "ok" if active else "amber" if state == "CHECK" else "dim",
+                 bold=selected, width=max(1, width - 4))
+        self.put(y + 1, x + width - 1, vertical, active_border)
+        self.put(y + 2, x, left + horizontal * (width - 2) + right, active_border,
                  bold=selected)
 
     def _detail(self, row: Row, y: int, x: int, height: int, width: int) -> None:
         self._box(y, x, height, width, row.title.upper(), row.color)
         inner_y = y + 1
-        option_number = LEGACY_ORDER.index(row.key) + 1
+        option_number = MAIN_MENU_ORDER.index(row.key) + 1
         self.put(inner_y, x + 2, f"{row.group.title()}  ·  option {option_number:02}", "dim")
         inner_y += 2
         state_color = "ok" if row.state in {"Active", "Service active"} else "amber" if "Partial" in row.state else "error"
@@ -991,14 +1019,14 @@ class Dashboard:
         try:
             import services_manager
             if key in {"ssh", "dropbear"}:
-                names = services_manager.selectable_account_names("ssh")
+                names = services_manager.ssh_list()
                 connections = services_manager.active_connections("ssh")
                 return services_manager.account_roster_rows("ssh", names, connections=connections)
             if key == "udp":
                 names = services_manager.udp_list()
                 return services_manager.account_roster_rows("udp", names)
             if key in {"vmess", "vless", "trojan", "shadowsocks"}:
-                names = services_manager.selectable_account_names(key)
+                names = services_manager.xray_list(key)
                 services_manager.refresh_xray_online_ip_counts_async()
                 connections = services_manager.cached_xray_online_ip_counts(key)
                 return services_manager.account_roster_rows(
@@ -1039,7 +1067,7 @@ class Dashboard:
     def _draw_protocol_screen(self, width: int, height: int) -> None:
         key = self.protocol_view_key
         row = next(item for item in self.rows if item.key == key)
-        number = LEGACY_ORDER.index(key) + 1
+        number = MAIN_MENU_ORDER.index(key) + 1
         tabs = (("1", "Accounts"), ("2", "Create"), ("3", "Trial"), ("4", "Service"))
         self.stdscr.erase()
         self._header(width)
@@ -1085,12 +1113,14 @@ class Dashboard:
 
     def _draw_account_list(self, row: Row, width: int, top: int, bottom: int,
                            accounts: list[dict[str, object]] | None) -> None:
+        import terminal_ui
         box_height = max(6, bottom - top)
         self._box(top, 3, box_height, width - 6, f"{row.title.upper()}  /  ACCOUNTS", row.color)
         name_x = 11
-        connection_x = max(31, width * 45 // 100)
-        status_x = max(connection_x + 13, width * 63 // 100)
-        expiry_x = max(status_x + 11, width * 79 // 100)
+        connection_x = max(29, width * 37 // 100)
+        status_x = max(connection_x + 13, width * 54 // 100)
+        expiry_x = max(status_x + 10, width * 68 // 100)
+        days_x = max(expiry_x + 12, width - 15)
         self.put(top + 1, 5, "NO.", "dim", bold=True, width=5)
         self.put(top + 1, name_x, "ACCOUNT", "blue", bold=True,
                  width=max(12, connection_x - name_x - 2))
@@ -1099,7 +1129,9 @@ class Dashboard:
         self.put(top + 1, status_x, "STATUS", "blue", bold=True,
                  width=max(8, expiry_x - status_x - 2))
         self.put(top + 1, expiry_x, "VALID UNTIL", "blue", bold=True,
-                 width=max(10, width - expiry_x - 7))
+                 width=max(10, days_x - expiry_x - 2))
+        self.put(top + 1, days_x, "DAYS LEFT", "blue", bold=True,
+                 width=max(9, width - days_x - 5))
         self.put(top + 2, 4, "─" * (width - 8), "line")
         if accounts is None:
             self.put(top + 4, 6, "Account data is unavailable from the protocol manager.", "amber")
@@ -1129,10 +1161,24 @@ class Dashboard:
             self.put(y, status_x, status, status_color, bold=True,
                      width=max(8, expiry_x - status_x - 2))
             self.put(y, expiry_x, account.get("expires", "—"), "dim",
-                     width=max(10, width - expiry_x - 7))
+                     width=max(10, days_x - expiry_x - 2))
+            days_left = terminal_ui.remaining_days(account.get("expires"))
+            days_color = ("error" if days_left == "Expired" else
+                          "dim" if days_left in {"No expiry", "Unknown"} else "ok")
+            self.put(y, days_x, days_left, days_color,
+                     width=max(9, width - days_x - 5))
         if len(accounts) > max_rows and bottom < self.stdscr.getmaxyx()[0] - 2:
             self.put(bottom, 6, f"Showing {self.account_scroll + 1}-{self.account_scroll + len(visible)} of {len(accounts)} · Up/Down to scroll",
                      "dim", width=width - 12)
+
+    @staticmethod
+    def _account_actions(key: str) -> tuple[tuple[str, str], ...]:
+        actions = [("1", "View details"), ("2", "Renew account"),
+                   ("3", "Delete account"), ("4", "Edit account")]
+        if key == "ssh":
+            actions.append(("5", "Change password"))
+        actions.append(("0", "Back to list"))
+        return tuple(actions)
 
     def _draw_account_actions(self, row: Row, width: int, top: int, bottom: int,
                               accounts: list[dict[str, object]]) -> None:
@@ -1155,8 +1201,7 @@ class Dashboard:
         self.put(top + 3, 20, selected.get("expires", "—"), "text", width=24)
         self.put(top + 4, 6, "ACCOUNT INFO", "dim", bold=True)
         self.put(top + 4, 20, selected.get("details", "—"), "text", width=width - 26)
-        actions = (("1", "View details"), ("2", "Renew account"),
-                   ("3", "Delete account"), ("4", "Edit account"), ("0", "Back to list"))
+        actions = self._account_actions(row.key)
         columns = 2 if width >= 72 else 1
         tile_width = max(20, (width - 14 - (columns - 1) * 2) // columns)
         action_top = top + 5
@@ -1438,6 +1483,15 @@ class Dashboard:
             self._terminal_action(f"Delete {account_name}", confirm_delete)
         elif action == 4 and account_name:
             self._terminal_action(f"Edit {account_name}", lambda: self._renew_protocol_account(key, account_name, is_edit=True))
+        elif action == 5 and account_name and key == "ssh":
+            def change_password():
+                if input(f"Change the SSH password for {account_name}? Type RESET: ").strip() != "RESET":
+                    print("Password change cancelled.")
+                    return
+                import services_manager as manager
+                password = manager.ssh_reset_password(account_name)
+                manager.show_ssh_password_credentials(account_name, password)
+            self._terminal_action(f"Change password for {account_name}", change_password)
         self.last_draw = None
 
     def _select_account(self, accounts: list[dict[str, object]]) -> None:
@@ -1466,7 +1520,8 @@ class Dashboard:
         if key is None:
             return
         if self.protocol_subview == "account":
-            if value not in {0, 1, 2, 3, 4}:
+            allowed_actions = {int(digit) for digit, _ in self._account_actions(key)}
+            if value not in allowed_actions:
                 self.toast = "ERROR  Choose a numbered account action"
                 self.toast_until = time.monotonic() + 3
                 return
@@ -1535,14 +1590,16 @@ class Dashboard:
             card_y = y + 1 + row
             selected = self.in_tools and index == self.tool_selected
             text = f" [{number}] {label} "
+            if selected:
+                self.put(card_y, x, " " * card_width, "fill_selected", width=card_width)
             if self.ascii:
                 left, right, line, vertical = "+", "+", "-", "|"
             else:
                 left, right, line, vertical = "╭", "╮", "─", "│"
-            border = "amber" if selected else "blue"
+            border = "fill_selected" if selected else "blue"
             self.put(card_y, x, left + text[:card_width - 2].ljust(card_width - 2) + right,
                      border, bold=selected, width=card_width)
-            self.put(card_y, x + 2, text, "amber" if selected else "text", bold=selected,
+            self.put(card_y, x + 2, text, "fill_selected" if selected else "text", bold=selected,
                      width=card_width - 4)
             self.put(card_y, x, left, border, bold=True)
             self.put(card_y, x + card_width - 1, right, border, bold=True)
@@ -1592,7 +1649,7 @@ class Dashboard:
         tools_y = int(layout["tools_y"])
         self._tools(tools_y, width)
         self.put(footer_y, 1, ("-" if self.ascii else "─") * (width - 2), "line")
-        prompt = f"Select option [0-15]: {self.numeric}{' ' if self.ascii else '▌'}"
+        prompt = f"Select option [0-12]: {self.numeric}{' ' if self.ascii else '▌'}"
         hint = "Up/Down move · Enter open · Esc back"
         hint_x = max(1, width - len(hint) - 2)
         self.put(height - 2, 1, prompt, "mint", bold=True, width=max(16, hint_x - 3))
@@ -1628,14 +1685,14 @@ class Dashboard:
             if key is None:
                 import settings_manager
                 settings_manager.menu()
-            elif key == "14":
+            elif key == "11":
                 panel.show_status()
                 input("\nPress Enter to return...")
-            elif key == "15":
+            elif key == "12":
                 import service_catalog
                 service_catalog.show()
                 input("\nPress Enter to return...")
-            elif key == "13":
+            elif key == "10":
                 import settings_manager
                 settings_manager.menu()
             elif key == "0":
@@ -1671,7 +1728,7 @@ class Dashboard:
                 return self._confirm_quit()
             self._open_backend(number)
         else:
-            self.protocol_view_key = LEGACY_ORDER[self.selected]
+            self.protocol_view_key = MAIN_MENU_ORDER[self.selected]
             self.protocol_tab = 0
             self.last_draw = None
         return False
@@ -1689,18 +1746,18 @@ class Dashboard:
             value = int(raw)
         except ValueError:
             return False
-        if 1 <= value <= 12:
-            protocol_key = _legacy_protocol_key(value)
-            self.selected = LEGACY_ORDER.index(protocol_key)
+        if 1 <= value <= len(MAIN_MENU_ORDER):
+            protocol_key = _main_menu_protocol_key(value)
+            self.selected = MAIN_MENU_ORDER.index(protocol_key)
             self.in_tools = False
             self.protocol_view_key = protocol_key
             self.protocol_tab = 0
             return False
-        if value in {13, 14, 15}:
+        if value in {10, 11, 12}:
             self.in_tools = True
-            self.tool_selected = value - 13
+            self.tool_selected = value - 10
             return self._open_selected()
-        self.toast = f"ERROR  Option {raw} is outside 0-15"
+        self.toast = f"ERROR  Option {raw} is outside 0-12"
         self.toast_until = time.monotonic() + 3
         return False
 
@@ -1724,7 +1781,8 @@ class Dashboard:
                     if self.protocol_subview == "main":
                         self.protocol_tab = (self.protocol_tab + direction) % 4
                     elif self.protocol_subview == "account":
-                        self.account_action_index = max(0, min(4, self.account_action_index + direction))
+                        action_count = len(self._account_actions(key_name))
+                        self.account_action_index = max(0, min(action_count - 1, self.account_action_index + direction))
                     elif self.protocol_subview == "service":
                         self.service_action_index = max(0, min(3, self.service_action_index + direction))
                 elif key in {"\t", curses.KEY_BTAB} and self.protocol_subview == "main":
@@ -1735,6 +1793,7 @@ class Dashboard:
                     if accounts and self.protocol_subview == "accounts":
                         self.account_index = (self.account_index - 1) % len(accounts)
                     elif self.protocol_subview == "account":
+                        action_count = len(self._account_actions(key_name))
                         self.account_action_index = max(0, self.account_action_index - (2 if width >= 72 else 1))
                 elif key in {curses.KEY_UP, "k"} and self.protocol_subview == "service":
                     self.service_action_index = max(0, self.service_action_index - 2)
@@ -1743,7 +1802,8 @@ class Dashboard:
                     if accounts and self.protocol_subview == "accounts":
                         self.account_index = (self.account_index + 1) % len(accounts)
                     elif self.protocol_subview == "account":
-                        self.account_action_index = min(4, self.account_action_index + (2 if width >= 72 else 1))
+                        action_count = len(self._account_actions(key_name))
+                        self.account_action_index = min(action_count - 1, self.account_action_index + (2 if width >= 72 else 1))
                 elif key in {curses.KEY_DOWN, "j"} and self.protocol_subview == "service":
                     self.service_action_index = min(3, self.service_action_index + 2)
                 elif key in {"\n", "\r", curses.KEY_ENTER}:
@@ -1759,7 +1819,7 @@ class Dashboard:
                     elif self.protocol_subview == "accounts":
                         self._select_account(self._protocol_accounts(key_name) or [])
                     elif self.protocol_subview == "account":
-                        self.protocol_numeric = ("1", "2", "3", "4", "0")[self.account_action_index]
+                        self.protocol_numeric = self._account_actions(key_name)[self.account_action_index][0]
                         self._protocol_number_action()
                     elif self.protocol_subview == "service":
                         self.protocol_numeric = ("1", "2", "3", "0")[self.service_action_index]
@@ -1801,7 +1861,7 @@ class Dashboard:
                         # cards; moving down at the last row stays in tools.
                         if direction < 0:
                             self.in_tools = False
-                            self.selected = len(LEGACY_ORDER) - 1
+                            self.selected = len(MAIN_MENU_ORDER) - 1
                 else:
                     if horizontal and columns == 2:
                         col = self.selected % columns
@@ -1813,7 +1873,7 @@ class Dashboard:
                         pass
                     else:
                         target = self.selected + direction * columns
-                        if 0 <= target < len(LEGACY_ORDER):
+                        if 0 <= target < len(MAIN_MENU_ORDER):
                             self.selected = target
                         elif direction > 0:
                             self.in_tools = True
@@ -1823,7 +1883,7 @@ class Dashboard:
                 self.selected, self.in_tools = 0, False
                 self.last_draw = None
             elif key == curses.KEY_END:
-                self.selected, self.in_tools = len(LEGACY_ORDER) - 1, False
+                self.selected, self.in_tools = len(MAIN_MENU_ORDER) - 1, False
                 self.last_draw = None
             elif key in {"\t", curses.KEY_BTAB}:
                 self.in_tools = not self.in_tools
@@ -1846,7 +1906,7 @@ class Dashboard:
                     return 0
                 self.last_draw = None
             elif key in {"a", "A"} and not self.in_tools:
-                self._open_backend(LEGACY_ORDER[self.selected])
+                self._open_backend(MAIN_MENU_ORDER[self.selected])
             elif isinstance(key, str) and key.isdigit() and len(self.numeric) < 2:
                 self.numeric += key
                 self.last_draw = None
@@ -1863,23 +1923,26 @@ def _plain_dashboard() -> int:
         print(f"\nKEN-NET  •  SERVER MANAGEMENT PANEL  v{_release_version()}")
         print("=" * 36)
         for group, _color, keys in GROUPS:
+            visible_keys = [key for key in keys if key in MAIN_MENU_ORDER]
+            if not visible_keys:
+                continue
             print(f"\n{group}")
-            for key in keys:
+            for key in visible_keys:
                 row = next(item for item in rows if item.key == key)
-                number = LEGACY_ORDER.index(key) + 1
+                number = MAIN_MENU_ORDER.index(key) + 1
                 print(f" [{number:02}] {row.title:<16} {row.state:<18} {row.count}")
         for number, name in TOOLS:
             print(f" [{number:>2}] {name}")
         try:
-            choice = input("Select option [0-15]: ").strip()
+            choice = input("Select option [0-12]: ").strip()
         except (EOFError, KeyboardInterrupt):
             return 0
         if choice == "0":
             return 0
-        if choice in {"13", "14", "15"}:
+        if choice in {"10", "11", "12"}:
             _dispatch_backend(choice)
             continue
-        if choice.isdigit() and 1 <= int(choice) <= 12:
+        if choice.isdigit() and 1 <= int(choice) <= len(MAIN_MENU_ORDER):
             _dispatch_backend(choice)
         else:
             print("Invalid selection.")
@@ -1961,20 +2024,20 @@ def _plain_protocol_manager(protocol_key: str) -> None:
 def _dispatch_backend(key: str) -> None:
     """Open a numbered protocol flow, status, or tools screen."""
     import panel
-    if key == "13":
+    if key == "10":
         import settings_manager
         settings_manager.menu()
-    elif key == "14":
+    elif key == "11":
         panel.show_status()
         input("\nPress Enter to return...")
-    elif key == "15":
+    elif key == "12":
         import service_catalog
         service_catalog.show()
         input("\nPress Enter to return...")
     elif key == "0":
         raise SystemExit(0)
     else:
-        protocol_key = LEGACY_ORDER[int(key) - 1]
+        protocol_key = _main_menu_protocol_key(int(key))
         _plain_protocol_manager(protocol_key)
 
 

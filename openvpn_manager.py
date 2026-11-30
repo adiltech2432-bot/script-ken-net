@@ -111,7 +111,7 @@ def install() -> None:
         raise ValueError("Set the shared domain first")
     if not Path(f"/etc/letsencrypt/live/{domain}/fullchain.pem").is_file():
         raise FileNotFoundError("Obtain the domain TLS certificate before installing the shared gateway")
-    if input("Install certificate-based OpenVPN TCP/1194, TCP/443 mux, and UDP/2200? Type YES: ").strip() != "YES":
+    if not services_manager.confirm_action("Install certificate-based OpenVPN TCP/1194, TCP/443 mux, and UDP/2200? Type YES: "):
         return
     if not shutil.which("openvpn") or not Path(EASYRSA).is_file():
         _run(["apt-get", "update"])
