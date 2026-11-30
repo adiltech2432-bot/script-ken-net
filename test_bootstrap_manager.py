@@ -3,16 +3,35 @@
 from __future__ import annotations
 
 import os
+import io
 import tempfile
 import unittest
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
+from contextlib import redirect_stdout
 
 import bootstrap_manager
 
 
 class BootstrapManagerTests(unittest.TestCase):
+    def test_primary_domain_prompt_uses_blue_card_and_clear_dns_guidance(self):
+        output = io.StringIO()
+        prompt_values: list[str] = []
+
+        with redirect_stdout(output):
+            domain = bootstrap_manager._prompt_primary_domain(
+                lambda prompt: (prompt_values.append(prompt) or "vpn.example.net"),
+                "",
+            )
+
+        self.assertEqual(domain, "vpn.example.net")
+        self.assertIn("PRIMARY DOMAIN & TLS", output.getvalue())
+        self.assertIn("DNS-only A record must point to this VPS IPv4", output.getvalue())
+        self.assertIn("\033[94m", output.getvalue())
+        self.assertIn("\033[94m", prompt_values[0])
+        self.assertIn("PRIMARY DOMAIN", prompt_values[0])
+
     def test_complete_setup_is_limited_to_supported_ubuntu_architecture(self):
         with tempfile.TemporaryDirectory() as directory:
             release = Path(directory) / "os-release"

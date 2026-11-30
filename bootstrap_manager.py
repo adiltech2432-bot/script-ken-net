@@ -47,9 +47,7 @@ def provision_all(*, ask: Callable[[str], str] = input) -> bool:
     print("Provider firewalls and DNS delegation are external and cannot be changed by this installer.")
     print("Full setup enables password SSH for managed accounts and UDP Custom's broad UDP listener.")
     default_domain = os.environ.get("KENNET_DEFAULT_DOMAIN", "").strip().lower().rstrip(".")
-    prompt = (f"Primary domain already pointed to this VPS (required for TLS) [{default_domain}]: "
-              if default_domain else "Primary domain already pointed to this VPS (required for TLS): ")
-    domain = ask(prompt).strip().lower().rstrip(".") or default_domain
+    domain = _prompt_primary_domain(ask, default_domain).strip().lower().rstrip(".") or default_domain
     import services_manager
 
     if not services_manager.DOMAIN_RE.fullmatch(domain.lower().rstrip(".")):
@@ -115,6 +113,27 @@ def provision_all(*, ask: Callable[[str], str] = input) -> bool:
     print(f"For DNSTT, publish A ns1.{domain} -> this VPS and NS dnstt.{domain} -> ns1.{domain}.")
     print("The installer does not create test accounts or expose passwords.")
     return all(status == "OK" for _, status in results)
+
+
+def _prompt_primary_domain(ask: Callable[[str], str], default_domain: str = "") -> str:
+    """Render a blue setup card and request the domain used for TLS."""
+    from terminal_ui import BLUE, CYAN, RESET, detail_card
+
+    example = default_domain or "panel.example.com"
+    detail_card(
+        "PRIMARY DOMAIN & TLS",
+        [
+            ("PURPOSE", "Secure the services on this VPS with a trusted TLS certificate."),
+            ("DNS REQUIREMENT", "DNS-only A record must point to this VPS IPv4."),
+            ("EXAMPLE", example),
+        ],
+        color=BLUE,
+    )
+    hint = f" {CYAN}Enter the domain already pointed to this VPS.{RESET}"
+    if default_domain:
+        hint += f" {CYAN}Press Enter to keep {default_domain}.{RESET}"
+    print(hint)
+    return ask(f"{BLUE}\033[1m  PRIMARY DOMAIN  {CYAN}❯ {RESET}")
 
 
 def _verify_step(name: str, domain: str) -> bool:
