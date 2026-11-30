@@ -217,6 +217,13 @@ class BootstrapManagerTests(unittest.TestCase):
 
         run.assert_called_once_with(["systemctl", "reboot"], check=True, timeout=10)
 
+    def test_reboot_confirmation_accepts_bracketed_terminal_paste(self):
+        with patch.object(bootstrap_manager.subprocess, "run") as run, \
+             patch("builtins.print"):
+            bootstrap_manager._offer_reboot(lambda _prompt: "\x1b[200~y\x1b[201~")
+
+        run.assert_called_once_with(["systemctl", "reboot"], check=True, timeout=10)
+
     def test_reboot_prompt_defaults_to_not_rebooting(self):
         with patch.object(bootstrap_manager.subprocess, "run") as run, \
              patch("builtins.print"):

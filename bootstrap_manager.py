@@ -133,7 +133,10 @@ def provision_all(*, ask: Callable[[str], str] = input) -> bool:
 
 def _offer_reboot(ask: Callable[[str], str]) -> None:
     """Ask before rebooting after a fully successful first-boot setup."""
-    answer = ask("Setup completed successfully. Reboot now? [y/N]: ").strip().lower()
+    answer = ask("Setup completed successfully. Reboot now? [y/N]: ")
+    # Interactive terminals may wrap pasted input in bracketed-paste escape
+    # sequences. Remove ANSI CSI controls before interpreting the confirmation.
+    answer = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", answer).strip().lower()
     if answer not in {"y", "yes"}:
         print("Restart skipped. You can reboot later with: sudo reboot")
         return
