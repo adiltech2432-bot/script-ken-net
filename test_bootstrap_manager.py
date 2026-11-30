@@ -15,6 +15,12 @@ import bootstrap_manager
 
 
 class BootstrapManagerTests(unittest.TestCase):
+    def test_install_script_allows_tee_redirected_stdout_with_interactive_tty(self):
+        script = Path(__file__).with_name("install.sh").read_text(encoding="utf-8")
+
+        self.assertNotIn('[[ ! -t 1 || ! -r /dev/tty ]]', script)
+        self.assertGreaterEqual(script.count('if [[ ! -r /dev/tty ]]; then'), 2)
+
     def test_host_startup_ignores_disabled_networkd_units(self):
         responses = {
             ("is-enabled", "systemd-networkd.service"): (1, "disabled\n"),

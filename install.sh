@@ -202,7 +202,7 @@ chmod 0644 /etc/profile.d/kennet-menu.sh
 echo "Installed KEN-NET v${RELEASE_VERSION} build ${BUILD_ID:0:12}. Verify with: menu --version"
 echo "Start the terminal menu with: menu or sudo menu"
 if [[ "${FIRST_INSTALL}" -eq 1 && "${KENNET_SKIP_PROVISION:-0}" != "1" ]]; then
-  if [[ ! -t 1 || ! -r /dev/tty ]]; then
+  if [[ ! -r /dev/tty ]]; then
     echo "First-boot provisioning needs a terminal. Re-run: sudo python3 ${DEST_DIR}/bootstrap_manager.py" >&2
     exit 1
   fi
