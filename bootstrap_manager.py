@@ -123,7 +123,26 @@ def provision_all(*, ask: Callable[[str], str] = input) -> bool:
     print("\nBefore clients can connect, configure the VPS provider firewall for the ports shown by `menu`.")
     print(f"For DNSTT, publish A ns1.{domain} -> this VPS and NS dnstt.{domain} -> ns1.{domain}.")
     print("The installer does not create test accounts or expose passwords.")
-    return all(status == "OK" for _, status in results)
+    complete = all(status == "OK" for _, status in results)
+    if complete:
+        _offer_reboot(ask)
+    else:
+        print("Reboot prompt skipped because setup has failed steps. Resolve them and rerun first-boot setup.")
+    return complete
+
+
+def _offer_reboot(ask: Callable[[str], str]) -> None:
+    """Ask before rebooting after a fully successful first-boot setup."""
+    answer = ask("Setup completed successfully. Reboot now? [y/N]: ").strip().lower()
+    if answer not in {"y", "yes"}:
+        print("Restart skipped. You can reboot later with: sudo reboot")
+        return
+    try:
+        subprocess.run(["systemctl", "reboot"], check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Setup is complete, but the reboot command failed: {exc}")
+        return
+    print("Reboot requested.")
 
 
 def _prompt_primary_domain(ask: Callable[[str], str], default_domain: str = "") -> str:

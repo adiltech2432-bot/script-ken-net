@@ -155,7 +155,7 @@ class BootstrapManagerTests(unittest.TestCase):
         ask_calls: list[str] = []
         def ask(prompt):
             ask_calls.append(prompt)
-            return "vpn.example.net"
+            return "vpn.example.net" if len(ask_calls) == 1 else "n"
 
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, {}, clear=True))
@@ -182,10 +182,26 @@ class BootstrapManagerTests(unittest.TestCase):
             stack.enter_context(patch("builtins.print"))
             self.assertTrue(bootstrap_manager.provision_all(ask=ask))
 
-        self.assertEqual(len(ask_calls), 1)
+        self.assertEqual(len(ask_calls), 2)
+        self.assertIn("PRIMARY DOMAIN", ask_calls[0])
+        self.assertIn("Reboot now?", ask_calls[1])
         self.assertEqual(calls, ["domain", "ssh", "ssh-ip", "expiry", "xray", "dropbear",
                                  "openvpn", "udp", "wireguard", "dnstt"])
         self.assertNotIn("KENNET_AUTO_PROVISION", os.environ)
+
+    def test_reboot_is_requested_only_after_explicit_yes(self):
+        with patch.object(bootstrap_manager.subprocess, "run") as run, \
+             patch("builtins.print"):
+            bootstrap_manager._offer_reboot(lambda _prompt: "yes")
+
+        run.assert_called_once_with(["systemctl", "reboot"], check=True, timeout=10)
+
+    def test_reboot_prompt_defaults_to_not_rebooting(self):
+        with patch.object(bootstrap_manager.subprocess, "run") as run, \
+             patch("builtins.print"):
+            bootstrap_manager._offer_reboot(lambda _prompt: "")
+
+        run.assert_not_called()
 
     def test_auto_provision_confirmation_does_not_prompt(self):
         import services_manager
