@@ -206,7 +206,21 @@ if [[ "${FIRST_INSTALL}" -eq 1 && "${KENNET_SKIP_PROVISION:-0}" != "1" ]]; then
     echo "First-boot provisioning needs a terminal. Re-run: sudo python3 ${DEST_DIR}/bootstrap_manager.py" >&2
     exit 1
   fi
-  python3 -u "${DEST_DIR}/bootstrap_manager.py" </dev/tty
+  KENNET_REBOOT_PROMPT_EXTERNAL=1 python3 -u "${DEST_DIR}/bootstrap_manager.py" </dev/tty
+  reboot_answer=""
+  if IFS= read -r -p "Setup completed successfully. Reboot now? [y/N]: " reboot_answer </dev/tty; then
+    case "${reboot_answer,,}" in
+      y|yes)
+        echo "Reboot requested."
+        systemctl reboot
+        ;;
+      *)
+        echo "Restart skipped. You can reboot later with: sudo reboot"
+        ;;
+    esac
+  else
+    echo "Restart skipped. You can reboot later with: sudo reboot"
+  fi
 else
   echo "Protocol services are managed by the panel. On an existing VPS, use each protocol's Install service action."
 fi

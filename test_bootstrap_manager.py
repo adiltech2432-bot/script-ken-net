@@ -21,6 +21,13 @@ class BootstrapManagerTests(unittest.TestCase):
         self.assertNotIn('[[ ! -t 1 || ! -r /dev/tty ]]', script)
         self.assertGreaterEqual(script.count('if [[ ! -r /dev/tty ]]; then'), 2)
 
+    def test_install_script_reads_reboot_confirmation_directly_from_tty(self):
+        script = Path(__file__).with_name("install.sh").read_text(encoding="utf-8")
+
+        self.assertIn('KENNET_REBOOT_PROMPT_EXTERNAL=1 python3 -u', script)
+        self.assertIn('read -r -p "Setup completed successfully. Reboot now? [y/N]: " reboot_answer </dev/tty', script)
+        self.assertIn('y|yes)', script)
+
     def test_host_startup_ignores_disabled_networkd_units(self):
         responses = {
             ("is-enabled", "systemd-networkd.service"): (1, "disabled\n"),

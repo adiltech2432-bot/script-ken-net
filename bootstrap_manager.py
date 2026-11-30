@@ -94,6 +94,7 @@ def provision_all(*, ask: Callable[[str], str] = input) -> bool:
         step("OpenSSH and account expiry", lambda: (services_manager.install_ssh(),
                                                       services_manager.install_ssh_ip_limit(),
                                                       services_manager.install_expiry_timer()))
+        print("Xray setup can take several minutes while downloading the official core; no input is required.", flush=True)
         step("Xray Core (VLESS / VMess / Trojan / Shadowsocks)", services_manager.xray_install)
         step("Dropbear", _install_dropbear)
 
@@ -125,7 +126,8 @@ def provision_all(*, ask: Callable[[str], str] = input) -> bool:
     print("The installer does not create test accounts or expose passwords.")
     complete = all(status == "OK" for _, status in results)
     if complete:
-        _offer_reboot(ask)
+        if os.environ.get("KENNET_REBOOT_PROMPT_EXTERNAL") != "1":
+            _offer_reboot(ask)
     else:
         print("Reboot prompt skipped because setup has failed steps. Resolve them and rerun first-boot setup.")
     return complete
