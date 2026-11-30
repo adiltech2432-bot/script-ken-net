@@ -182,7 +182,7 @@ def _active(unit: str) -> bool:
 def _verify_host_startup_units() -> tuple[bool, str]:
     """Do not call first-boot provisioning complete with failed enabled host units."""
     failed: list[str] = []
-    for unit in ("cloud-init.service", "systemd-networkd.service"):
+    for unit in ("systemd-networkd.service",):
         state = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True,
                                text=True, check=False, timeout=5)
         if state.returncode != 0 or state.stdout.strip() not in {
@@ -200,7 +200,7 @@ def _verify_host_startup_units() -> tuple[bool, str]:
                 failed.append("systemd-networkd-wait-online.service")
     if failed:
         return False, "Failed startup units: " + ", ".join(failed)
-    return True, "Enabled cloud-init and network startup units are healthy."
+    return True, "Enabled network startup units are healthy."
 
 
 def _public_ipv4() -> str | None:

@@ -14,6 +14,42 @@ import host_readiness
 
 
 class HostReadinessTests(unittest.TestCase):
+    def test_first_boot_waits_for_apt_before_continuing(self):
+        ticks = [0.0]
+        ps_calls = [
+            "1421 apt-get -o DPkg::Lock::Timeout=600 update\n",
+            "1552 /usr/bin/python3 /usr/bin/unattended-upgrade\n",
+            "",
+        ]
+        commands = []
+
+        def runner(command, **_kwargs):
+            commands.append(command)
+            if command[0] == "cloud-init":
+                return SimpleNamespace(returncode=1, stdout="status: error\n")
+            return SimpleNamespace(returncode=0, stdout=ps_calls.pop(0))
+
+        messages = host_readiness.wait_for_first_boot_tasks(
+            runner=runner, timeout=30, interval=3, clock=lambda: ticks[0],
+            sleep=lambda seconds: ticks.__setitem__(0, ticks[0] + seconds), progress=lambda _message: None)
+
+        self.assertEqual(len([call for call in commands if call[0] == "ps"]), 3)
+        self.assertTrue(any("first-boot tasks finished" in message for message in messages))
+        self.assertTrue(any("no competing package task" in message for message in messages))
+
+    def test_first_boot_wait_fails_cleanly_if_apt_never_releases(self):
+        ticks = [0.0]
+
+        def runner(command, **_kwargs):
+            if command[0] == "cloud-init":
+                return SimpleNamespace(returncode=0, stdout="status: done\n")
+            return SimpleNamespace(returncode=0, stdout="1421 apt-get update\n")
+
+        with self.assertRaisesRegex(RuntimeError, "PID 1421"):
+            host_readiness.wait_for_first_boot_tasks(
+                runner=runner, timeout=6, interval=3, clock=lambda: ticks[0],
+                sleep=lambda seconds: ticks.__setitem__(0, ticks[0] + seconds), progress=lambda _message: None)
+
     def test_known_cloud_init_bootcmd_is_skipped_only_after_ssh_config_is_verified(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -41,13 +77,14 @@ class HostReadinessTests(unittest.TestCase):
             message = host_readiness.repair_known_cloud_init_bootcmd(
                 cloud_cfg=cloud_cfg, user_data=user_data, status_file=status_file, runner=runner)
 
-            self.assertIn("unit is active", message)
+            self.assertIn("without rerunning first-boot tasks", message)
             self.assertNotIn("  - bootcmd\n", cloud_cfg.read_text(encoding="utf-8"))
             state = json.loads(status_file.read_text(encoding="utf-8"))["v1"]["init"]
             self.assertEqual(state["errors"], [])
             self.assertNotIn("WARNING", state["recoverable_errors"])
             self.assertEqual(state["recoverable_errors"]["DEPRECATED"], ["old chpasswd format"])
-            self.assertIn(["systemctl", "reload", "ssh.service"], calls)
+            self.assertIn(["systemctl", "reset-failed", "cloud-init.service"], calls)
+            self.assertNotIn(["systemctl", "restart", "cloud-init.service"], calls)
             self.assertTrue(cloud_cfg.with_name("cloud.cfg.kennet-backup").exists())
             self.assertTrue(status_file.with_name("status.json.kennet-backup").exists())
 

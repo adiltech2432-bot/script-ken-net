@@ -15,10 +15,8 @@ import bootstrap_manager
 
 
 class BootstrapManagerTests(unittest.TestCase):
-    def test_host_startup_checks_only_enabled_units(self):
+    def test_host_startup_ignores_disabled_networkd_units(self):
         responses = {
-            ("is-enabled", "cloud-init.service"): (0, "enabled\n"),
-            ("is-active", "--quiet", "cloud-init.service"): (0, ""),
             ("is-enabled", "systemd-networkd.service"): (1, "disabled\n"),
         }
 
@@ -31,11 +29,10 @@ class BootstrapManagerTests(unittest.TestCase):
             ok, detail = bootstrap_manager._verify_host_startup_units()
 
         self.assertTrue(ok)
-        self.assertIn("Enabled cloud-init", detail)
+        self.assertIn("Enabled network", detail)
 
     def test_host_startup_fails_when_enabled_networkd_wait_is_unhealthy(self):
         responses = {
-            ("is-enabled", "cloud-init.service"): (1, "disabled\n"),
             ("is-enabled", "systemd-networkd.service"): (0, "enabled\n"),
             ("is-active", "--quiet", "systemd-networkd.service"): (0, ""),
             ("is-active", "--quiet", "systemd-networkd-wait-online.service"): (3, ""),

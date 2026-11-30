@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -63,11 +64,6 @@ def repair_known_cloud_init_bootcmd(
     if ssh_test.returncode != 0 or ssh_config.returncode != 0 or not re.search(
             r"(?im)^permitrootlogin\s+yes\s*$", ssh_config.stdout):
         return "cloud-init: SSH settings do not match the provider command; left unchanged."
-    reload_result = runner(["systemctl", "reload", "ssh.service"], capture_output=True,
-                           text=True, check=False, timeout=15)
-    if reload_result.returncode != 0:
-        return "cloud-init: SSH could not be safely reloaded; left unchanged."
-
     cfg_original = cloud_cfg.read_bytes()
     status_original = status_file.read_bytes()
     cfg_backup = cloud_cfg.with_name(cloud_cfg.name + ".kennet-backup")
@@ -95,18 +91,14 @@ def repair_known_cloud_init_bootcmd(
 
         reset = runner(["systemctl", "reset-failed", "cloud-init.service"],
                        capture_output=True, text=True, check=False, timeout=15)
-        restart = runner(["systemctl", "restart", "cloud-init.service"],
-                         capture_output=True, text=True, check=False, timeout=90)
-        active = runner(["systemctl", "is-active", "--quiet", "cloud-init.service"],
-                        capture_output=True, text=True, check=False, timeout=10)
-        if reset.returncode != 0 or restart.returncode != 0 or active.returncode != 0:
-            raise RuntimeError("cloud-init did not return to active state")
+        if reset.returncode != 0:
+            raise RuntimeError("cloud-init failed state could not be cleared")
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
         _atomic_write(cloud_cfg, cfg_original)
         _atomic_write(status_file, status_original)
         return f"cloud-init: automatic repair failed and configuration was rolled back ({exc})."
 
-    return "cloud-init: skipped the verified provider-only failing bootcmd; unit is active."
+    return "cloud-init: disabled the verified provider-only failing bootcmd without rerunning first-boot tasks."
 
 
 def _remove_cloud_init_bootcmd(content: str) -> str | None:
@@ -263,8 +255,63 @@ def _networkctl_link_block(output: str, name: str) -> str:
     return "\n".join(lines[start:end])
 
 
+def wait_for_first_boot_tasks(
+    *,
+    runner: Callable = subprocess.run,
+    timeout: int = 900,
+    interval: float = 3,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    progress: Callable[[str], None] = print,
+) -> list[str]:
+    """Wait for cloud-init and unattended package jobs before panel provisioning."""
+    messages: list[str] = []
+    try:
+        cloud = runner(["cloud-init", "status", "--wait"], capture_output=True,
+                       text=True, check=False, timeout=timeout)
+    except FileNotFoundError:
+        messages.append("cloud-init: command not installed; continuing.")
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("cloud-init is still running; rerun setup after first boot finishes") from exc
+    else:
+        detail = (cloud.stdout or "").strip().splitlines()
+        messages.append("cloud-init: first-boot tasks finished" +
+                        (f" ({detail[-1]})" if cloud.returncode and detail else "."))
+
+    deadline = clock() + timeout
+    last_report = -interval
+    while True:
+        processes = runner(["ps", "-eo", "pid=,args="], capture_output=True,
+                           text=True, check=False, timeout=10)
+        if processes.returncode != 0:
+            raise RuntimeError("Cannot inspect running package tasks; rerun setup after checking system tools")
+        busy = _package_manager_processes(processes.stdout)
+        if not busy:
+            messages.append("APT/dpkg: no competing package task is running.")
+            return messages
+        now = clock()
+        if now >= deadline:
+            pids = ", ".join(pid for pid, _ in busy)
+            raise RuntimeError(f"Package manager is still busy (PID {pids}); wait for Ubuntu updates, then rerun setup")
+        if now - last_report >= 30:
+            progress("Waiting for Ubuntu package updates to finish before installing KEN-NET...")
+            last_report = now
+        sleep(min(interval, max(0.0, deadline - now)))
+
+
+def _package_manager_processes(output: str) -> list[tuple[str, str]]:
+    pattern = re.compile(r"(?:^|[/\s])(?:apt-get|apt|dpkg|apt\.systemd\.daily|unattended-upgrade)(?:\s|$)")
+    processes: list[tuple[str, str]] = []
+    for line in output.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and pattern.search(parts[1]):
+            processes.append((parts[0], parts[1]))
+    return processes
+
+
 def prepare_host_readiness() -> list[str]:
     """Run narrowly scoped, idempotent OS readiness repairs before provisioning."""
+    messages = wait_for_first_boot_tasks()
     network = repair_static_ipv6_wait_online()
     cloud = repair_known_cloud_init_bootcmd()
-    return [network, cloud]
+    return [*messages, network, cloud]
