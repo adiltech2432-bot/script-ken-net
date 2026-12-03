@@ -407,7 +407,14 @@ def ssh_add(username: str, days: int, *, trial: bool = False, trial_minutes: int
     # and are enforced by the expiry timer at their timestamp.
     expiry_day = dt.date.fromisoformat(expiry[:10])
     linux_expiry = (expiry_day if len(expiry) == 10 else expiry_day + dt.timedelta(days=1)).isoformat()
-    _run(["useradd", "--create-home", "--shell", "/bin/sh", "--expiredate", linux_expiry, username])
+    try:
+        _run(["useradd", "--create-home", "--shell", "/bin/sh", "--expiredate", linux_expiry, username])
+    except Exception:
+        # useradd may add the passwd/group entries before home creation fails.
+        # Remove that partial system account so the failed attempt is retryable.
+        if subprocess.run(["id", "-u", username], capture_output=True).returncode == 0:
+            subprocess.run(["userdel", "-r", username], capture_output=True, check=False)
+        raise
     try:
         _run(["chpasswd"], f"{username}:{password}\n")
     except Exception:

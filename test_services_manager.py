@@ -45,6 +45,21 @@ class ServiceManagerTests(unittest.TestCase):
         self.assertEqual(record["accounts"]["trialuser"]["expires_at"], "2026-11-18T03:09:48")
         self.assertEqual(record["accounts"]["trialuser"]["password"], "correct-horse")
 
+    def test_ssh_add_removes_partial_user_when_useradd_fails(self):
+        def fail_useradd(command, *_args, **_kwargs):
+            if command[0] == "useradd":
+                raise RuntimeError("useradd failed while creating the home directory")
+
+        with patch.object(services.subprocess, "run", side_effect=[
+            SimpleNamespace(returncode=1),
+            SimpleNamespace(returncode=0),
+            SimpleNamespace(returncode=0),
+        ]) as run, patch.object(services, "_run", side_effect=fail_useradd):
+            with self.assertRaisesRegex(RuntimeError, "home directory"):
+                services.ssh_add("partialuser", 1, password="secure-pass-123", max_ips=0)
+
+        self.assertEqual(run.call_args_list[-1].args[0], ["userdel", "-r", "partialuser"])
+
     def test_ssh_details_render_saved_password_in_active_connection_lines(self):
         import terminal_ui
 
